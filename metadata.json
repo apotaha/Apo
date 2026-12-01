@@ -1,0 +1,11 @@
+{
+  "name": "Remix Remix Remix Remix Remix Remix مدار — مساحة عمل وكلاء الذكاء الاصطناعي",
+  "description": "لوحة تحكم عربية لإدارة وكلاء الذكاء الاصطناعي وتنفيذ المشاريع والمهام السحابية.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

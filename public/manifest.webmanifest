@@ -1,0 +1,54 @@
+{
+  "id": "/",
+  "name": "AI Agent Workspace — غرفة التحكم بالوكلاء",
+  "short_name": "غرفة الوكلاء",
+  "description": "مساعد شخصي ذكي للتحكم بالهاتف والأندرويد والتنبيهات العائمة وتقارير الواتساب حتى عند غلق التطبيق.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f8faff",
+  "theme_color": "#2563eb",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "تحدث مع المساعد",
+      "short_name": "مكالمة المساعد",
+      "url": "/?assistant=call",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "النافذة العائمة وحارس الهاتف",
+      "short_name": "حارس الهاتف",
+      "url": "/?assistant=floating",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

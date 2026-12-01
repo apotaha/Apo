@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">غرفة الوكلاء</string>
+    <string name="title_activity_main">غرفة الوكلاء</string>
+    <string name="package_name">com.alameed.agentworkspace</string>
+    <string name="custom_url_scheme">com.alameed.agentworkspace</string>
+    <string name="accessibility_service_description">خدمة التحكم المصرح به من مدار: تقرأ عناصر الواجهة غير الحساسة وتنفذ التنقل والنقر والكتابة فقط بعد موافقتك الفردية، مع منع قراءة كلمات المرور ورموز التحقق وتوفير زر إيقاف فوري.</string>
+    <string name="notification_listener_label">مدار — قراءة الإشعارات المصفاة</string>
+    <string name="floating_assistant_channel_name">مساعد مدار العائم</string>
+</resources>

@@ -1,0 +1,263 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "madar-edge-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+
+  // Serve built React SPA assets (vite build -> ../dist) alongside Worker API routes
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "madar-d1-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "kv_namespaces": [
+    {
+      "binding": "MADAR_KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+
+  "r2_buckets": [
+    {
+      "binding": "MADAR_R2",
+      "bucket_name": "madar-r2-artifacts"
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MADAR_DEVICE_HUB",
+        "class_name": "MadarDeviceHub"
+      },
+      {
+        "name": "MADAR_AGENT_DO",
+        "class_name": "MadarAgentDO"
+      }
+    ]
+  },
+
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MadarDeviceHub"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["MadarAgentDO"]
+    }
+  ],
+
+  "queues": {
+    "producers": [
+      {
+        "binding": "MADAR_AGENT_QUEUE",
+        "queue": "madar-agent-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "madar-agent-jobs",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "dead_letter_queue": "madar-agent-dlq"
+      }
+    ]
+  },
+
+  "workflows": [
+    {
+      "name": "madar-task-workflow",
+      "binding": "MADAR_TASK_WORKFLOW",
+      "class_name": "MadarTaskWorkflow"
+    }
+  ],
+
+  "ai": {
+    "binding": "AI"
+  },
+
+  "analytics_engine_datasets": [
+    {
+      "binding": "MADAR_ANALYTICS",
+      "dataset": "madar_telemetry"
+    }
+  ],
+
+  // Optional bindings to enable after creating resources on Cloudflare:
+  // "vectorize": [{ "binding": "MADAR_VECTORIZE", "index_name": "madar-memory-index" }],
+  // "browser": { "binding": "MADAR_BROWSER" },
+
+  "vars": {
+    "ENVIRONMENT": "development",
+    "MADAR_GROQ_MODEL": "llama-3.3-70b-versatile",
+    "MADAR_GEMINI_MODEL": "gemini-2.5-flash",
+    "MADAR_WORKERS_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "MADAR_EMBEDDING_MODEL": "@cf/baai/bge-m3",
+    "ALLOWED_ORIGINS": "http://localhost:3000,http://localhost:5173,https://localhost,http://localhost,capacitor://localhost,ionic://localhost"
+  },
+
+  // Required Secrets (configure via `wrangler secret put <NAME>` — NEVER put secrets in this file):
+  // - MADAR_KEYS_MASTER_KEY      (32+ chars secret for AES-256-GCM encryption of AI provider keys)
+  // - MADAR_ADMIN_PASSCODE       (optional fixed admin vault passcode override)
+  // - MADAR_PAIRING_PEPPER       (32+ chars secret pepper for HMAC-SHA256 pairing/session tokens)
+  // - MADAR_R2_SIGNING_SECRET    (secret for signed private R2 playback/artifact tokens)
+  // - LINUX_AGENT_HMAC_SECRET    (32+ chars HMAC-SHA256 shared secret for Cloudflare <-> Linux Adapter)
+  // - OPENCLAW_GATEWAY_URL       (https:// external OpenClaw gateway endpoint)
+  // - OPENCLAW_GATEWAY_TOKEN     (Bearer token for OpenClaw <-> Madar bridge)
+  // - AI_GATEWAY_ID              (optional Cloudflare AI Gateway ID)
+  // - CLOUDFLARE_TURNSTILE_SECRET_KEY (optional Turnstile verification secret)
+  // - CLOUDFLARE_ACCESS_TEAM_DOMAIN / CLOUDFLARE_ACCESS_AUD (optional Zero Trust Access validation)
+  // - GEMINI_API_KEY / GEMINI_API_KEYS
+  // - GROQ_API_KEY / GROQ_API_KEYS
+  // - ELEVENLABS_API_KEY / ELEVENLABS_API_KEYS
+  // - WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN, WHATSAPP_AGENT_DISPLAY_NUMBER
+
+  "env": {
+    "development": {
+      "vars": {
+        "ENVIRONMENT": "development",
+        "MADAR_GROQ_MODEL": "llama-3.3-70b-versatile",
+        "MADAR_GEMINI_MODEL": "gemini-2.5-flash",
+        "MADAR_WORKERS_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "MADAR_EMBEDDING_MODEL": "@cf/baai/bge-m3",
+        "ALLOWED_ORIGINS": "http://localhost:3000,http://localhost:5173,http://127.0.0.1:8787,https://localhost,http://localhost,capacitor://localhost,ionic://localhost"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "madar-d1-dev",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "MADAR_KV",
+          "id": "00000000000000000000000000000001"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "MADAR_R2",
+          "bucket_name": "madar-r2-artifacts-dev"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "MADAR_DEVICE_HUB",
+            "class_name": "MadarDeviceHub"
+          },
+          {
+            "name": "MADAR_AGENT_DO",
+            "class_name": "MadarAgentDO"
+          }
+        ]
+      }
+    },
+    "staging": {
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "MADAR_GROQ_MODEL": "llama-3.3-70b-versatile",
+        "MADAR_GEMINI_MODEL": "gemini-2.5-flash",
+        "MADAR_WORKERS_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "MADAR_EMBEDDING_MODEL": "@cf/baai/bge-m3",
+        "ALLOWED_ORIGINS": "https://staging.madar-app.pages.dev,https://localhost,capacitor://localhost,ionic://localhost"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "madar-d1-staging",
+          "database_id": "REPLACE_WITH_STAGING_D1_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "MADAR_KV",
+          "id": "REPLACE_WITH_STAGING_KV_ID"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "MADAR_R2",
+          "bucket_name": "madar-r2-artifacts-staging"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "MADAR_DEVICE_HUB",
+            "class_name": "MadarDeviceHub"
+          },
+          {
+            "name": "MADAR_AGENT_DO",
+            "class_name": "MadarAgentDO"
+          }
+        ]
+      }
+    },
+    "production": {
+      "vars": {
+        "ENVIRONMENT": "production",
+        "MADAR_GROQ_MODEL": "llama-3.3-70b-versatile",
+        "MADAR_GEMINI_MODEL": "gemini-2.5-flash",
+        "MADAR_WORKERS_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "MADAR_EMBEDDING_MODEL": "@cf/baai/bge-m3",
+        "ALLOWED_ORIGINS": "https://madar-app.pages.dev,https://localhost,capacitor://localhost,ionic://localhost"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "madar-d1-prod",
+          "database_id": "REPLACE_WITH_PRODUCTION_D1_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "MADAR_KV",
+          "id": "REPLACE_WITH_PRODUCTION_KV_ID"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "MADAR_R2",
+          "bucket_name": "madar-r2-artifacts-prod"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "MADAR_DEVICE_HUB",
+            "class_name": "MadarDeviceHub"
+          },
+          {
+            "name": "MADAR_AGENT_DO",
+            "class_name": "MadarAgentDO"
+          }
+        ]
+      }
+    }
+  }
+}
