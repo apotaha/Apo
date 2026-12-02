@@ -1114,7 +1114,11 @@ export function AgentCompanionOverlay({
       const target = event.target as HTMLElement | null;
       if (!target) return;
 
-      if (target.closest('[data-agent-companion="true"]')) {
+      if (
+        target.closest('[data-agent-companion="true"]') ||
+        target.closest('[data-agent-choice-modal="true"]') ||
+        target.closest('[role="alertdialog"]')
+      ) {
         return;
       }
 

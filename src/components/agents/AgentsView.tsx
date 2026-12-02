@@ -1803,8 +1803,12 @@ export function AgentsView({
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-xs p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
+          onClick={() => onSelectAgent(null)}
         >
-          <div className="glass-panel-elevated w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-safe space-y-5">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-elevated w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-safe space-y-5"
+          >
             <div className="flex items-start justify-between gap-4 border-b border-slate-200/80 pb-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-3">

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bot,
   CheckCircle2,
@@ -94,17 +95,12 @@ export function FloatingAgentCallWindow({
   const [sendingTalk, setSendingTalk] = useState(false);
   const [listeningMic, setListeningMic] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [tilt, setTilt] = useState<{ rx: number; ry: number; gx: number; gy: number }>({
-    rx: 0,
-    ry: 0,
-    gx: 50,
-    gy: 20,
-  });
-  const [hovering, setHovering] = useState(false);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const lastAlertIdRef = useRef<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const sheenRef = useRef<HTMLDivElement | null>(null);
+  const rafTiltRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (alert?.id && alert.id !== lastAlertIdRef.current) {
@@ -119,12 +115,35 @@ export function FloatingAgentCallWindow({
     }
   }, [alert]);
 
+  useEffect(() => {
+    return () => {
+      if (rafTiltRef.current !== null) {
+        cancelAnimationFrame(rafTiltRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!alert) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onDismiss();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [alert, onDismiss]);
+
   if (!alert) return null;
 
   const isCheckpoint =
     alert.kind === 'rule_checkpoint' || alert.kind === 'agent_needs_user';
   const supportsPiP = agentNotificationService.supportsDocumentPiP();
   const isVoiceLive = speakingAlert || listeningMic;
+
+  const sheenColor = isCheckpoint
+    ? 'rgba(251, 191, 36, 0.16)'
+    : 'rgba(16, 185, 129, 0.15)';
 
   const handlePointerMove3D = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== 'mouse' || !cardRef.current) return;
@@ -138,23 +157,42 @@ export function FloatingAgentCallWindow({
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
       return;
     }
+    const overButton = Boolean(target?.closest('button, a, [role="button"]'));
     const rect = cardRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const px = (e.clientX - rect.left) / rect.width;
     const py = (e.clientY - rect.top) / rect.height;
-    const ry = (px - 0.5) * 5.5;
-    const rx = (0.5 - py) * 4.5;
-    setTilt({
-      rx: Number(rx.toFixed(2)),
-      ry: Number(ry.toFixed(2)),
-      gx: Math.round(px * 100),
-      gy: Math.round(py * 100),
+    const ry = overButton ? 0 : Number(((px - 0.5) * 5.5).toFixed(2));
+    const rx = overButton ? 0 : Number(((0.5 - py) * 4.5).toFixed(2));
+    const gx = Math.round(px * 100);
+    const gy = Math.round(py * 100);
+
+    if (rafTiltRef.current !== null) {
+      cancelAnimationFrame(rafTiltRef.current);
+    }
+    rafTiltRef.current = requestAnimationFrame(() => {
+      if (cardRef.current) {
+        cardRef.current.style.transform = overButton
+          ? 'rotateX(0deg) rotateY(0deg) translateZ(0px)'
+          : `rotateX(${rx}deg) rotateY(${ry}deg) translateZ(6px)`;
+      }
+      if (sheenRef.current) {
+        sheenRef.current.style.background = `radial-gradient(320px circle at ${gx}% ${gy}%, ${sheenColor}, transparent 68%)`;
+      }
     });
   };
 
   const resetPointer3D = () => {
-    setHovering(false);
-    setTilt({ rx: 0, ry: 0, gx: 50, gy: 18 });
+    if (rafTiltRef.current !== null) {
+      cancelAnimationFrame(rafTiltRef.current);
+      rafTiltRef.current = null;
+    }
+    if (cardRef.current) {
+      cardRef.current.style.transform = 'rotateX(0deg) rotateY(0deg) translateZ(0px)';
+    }
+    if (sheenRef.current) {
+      sheenRef.current.style.background = `radial-gradient(320px circle at 50% 18%, ${sheenColor}, transparent 68%)`;
+    }
   };
 
   const sendFloatingConversation = async (rawMessage: string) => {
@@ -178,9 +216,12 @@ export function FloatingAgentCallWindow({
     let agentReplyText = '';
 
     try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 10000);
       const res = await fetch(resolveApiUrl('/api/agent/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           message: `المستخدم يرد الآن من داخل الإشعار العائم على "${alert.title}" (${alert.egyptianMessage}). رسالته: ${clean}. رد عليه رد طبيعي وواضح بالعامية المصرية.`,
           mode: 'auto',
@@ -191,7 +232,7 @@ export function FloatingAgentCallWindow({
           rulesSummary,
           activeTaskTitle: alert.taskTitle || alert.title,
         }),
-      });
+      }).finally(() => window.clearTimeout(timeoutId));
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         replyText?: string;
@@ -294,7 +335,7 @@ export function FloatingAgentCallWindow({
     }
   };
 
-  return (
+  const windowNode = (
     <aside
       dir="rtl"
       data-agent-companion="true"
@@ -302,18 +343,15 @@ export function FloatingAgentCallWindow({
       aria-live="assertive"
       aria-label={alert.title}
       style={{ perspective: '1400px' }}
-      className="fixed top-3 inset-x-2 sm:inset-x-auto sm:left-5 sm:w-[468px] max-w-[calc(100vw-1rem)] z-[60] animate-floating-3d-enter"
+      className="pointer-events-auto fixed top-3 inset-x-2 sm:inset-x-auto sm:left-5 sm:w-[468px] max-w-[calc(100vw-1rem)] z-[90] animate-floating-3d-enter"
     >
       <div
         ref={cardRef}
-        onPointerEnter={() => setHovering(true)}
         onPointerMove={handlePointerMove3D}
         onPointerLeave={resetPointer3D}
         style={{
           transformStyle: 'preserve-3d',
-          transform: hovering
-            ? `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg) translateZ(6px)`
-            : 'rotateX(0deg) rotateY(0deg) translateZ(0px)',
+          transform: 'rotateX(0deg) rotateY(0deg) translateZ(0px)',
         }}
         className="relative transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform"
       >
@@ -330,6 +368,7 @@ export function FloatingAgentCallWindow({
 
         {/* Primary Opaque Multi-Layer 3D Ceramic-Glass Shell */}
         <div
+          style={{ transform: 'translateZ(2px)' }}
           className={`relative overflow-hidden rounded-[24px] border bg-white shadow-[0_24px_48px_-14px_rgba(15,23,42,0.28),inset_0_1.5px_0_rgba(255,255,255,0.98),inset_0_-2px_6px_rgba(15,23,42,0.06)] ${
             isCheckpoint
               ? 'border-amber-300/90 bg-gradient-to-br from-[#ffffff] via-[#fffdf7] to-[#fef3c7]/55'
@@ -338,13 +377,10 @@ export function FloatingAgentCallWindow({
         >
           {/* Dynamic Specular 3D Light Sheen Following Pointer */}
           <div
+            ref={sheenRef}
             aria-hidden="true"
             style={{
-              background: `radial-gradient(320px circle at ${tilt.gx}% ${tilt.gy}%, ${
-                isCheckpoint
-                  ? 'rgba(251, 191, 36, 0.16)'
-                  : 'rgba(16, 185, 129, 0.15)'
-              }, transparent 68%)`,
+              background: `radial-gradient(320px circle at 50% 20%, ${sheenColor}, transparent 68%)`,
             }}
             className="pointer-events-none absolute inset-0 transition-opacity duration-300"
           />
@@ -778,4 +814,9 @@ export function FloatingAgentCallWindow({
       </div>
     </aside>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(windowNode, document.body);
+  }
+  return windowNode;
 }

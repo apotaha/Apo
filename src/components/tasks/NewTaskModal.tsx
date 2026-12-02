@@ -84,8 +84,12 @@ export function NewTaskModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-task-title"
+      onClick={onClose}
     >
-      <div className="glass-panel-elevated w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl pb-safe">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="glass-panel-elevated w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl pb-safe"
+      >
         <div className="flex items-center justify-between border-b border-slate-200/80 bg-gradient-to-l from-blue-50/70 via-white to-emerald-50/60 px-5 py-4">
           <div>
             <h2 id="new-task-title" className="text-base sm:text-lg font-bold text-slate-900">

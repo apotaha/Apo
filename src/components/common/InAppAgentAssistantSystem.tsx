@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bot,
   Check,
@@ -255,7 +256,8 @@ export function InAppAgentAssistantSystem({
             if (!target) return false;
             return (
               !target.closest?.('[data-window-notice-layer="true"]') &&
-              !target.closest?.('[data-agent-ribbon="true"]')
+              !target.closest?.('[data-agent-ribbon="true"]') &&
+              !target.closest?.('[data-agent-choice-modal="true"]')
             );
           });
           if (hasRelevantMutation) {
@@ -422,16 +424,19 @@ export function InAppAgentAssistantSystem({
               dialog.pendingUtterance ||
               `ساعدني في تنفيذ ومراجعة نافذة "${dialog.windowTitle}" داخل قسم "${SECTION_ARABIC_NAMES[dialog.sectionId]}".`;
             try {
+              const controller = new AbortController();
+              const timeoutId = window.setTimeout(() => controller.abort(), 10000);
               const res = await fetch(resolveApiUrl('/api/agent/chat'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
                 body: JSON.stringify({
                   message: promptToRun,
                   mode: 'auto',
                   rulesSummary: agentRulesService.buildPrimaryRulesReferenceSummary(rules),
                   activeTaskTitle: activeTask?.title || dialog.windowTitle,
                 }),
-              });
+              }).finally(() => window.clearTimeout(timeoutId));
               const data = (await res.json().catch(() => ({}))) as {
                 ok?: boolean;
                 replyText?: string;
@@ -765,16 +770,19 @@ export function InAppAgentAssistantSystem({
       setWindowStatuses((prev) => ({ ...prev, [targetWinId]: 'green_working' }));
       setLastFeedback(`جاري التنفيذ التلقائي لطلبك "${clean}" داخل ${targetWinTitle}...`);
       try {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 10000);
         const res = await fetch(resolveApiUrl('/api/agent/chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             message: clean,
             mode: 'auto',
             rulesSummary: agentRulesService.buildPrimaryRulesReferenceSummary(rules),
             activeTaskTitle: activeTask?.title || targetWinTitle,
           }),
-        });
+        }).finally(() => window.clearTimeout(timeoutId));
         const data = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
           replyText?: string;
@@ -1003,6 +1011,22 @@ export function InAppAgentAssistantSystem({
     };
   }, [stopMic]);
 
+  const closeChoiceDialog = useCallback(() => {
+    setActiveChoiceDialog(null);
+    setBusyAction(false);
+  }, []);
+
+  useEffect(() => {
+    if (!activeChoiceDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeChoiceDialog();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeChoiceDialog, closeChoiceDialog]);
+
   const counts = useMemo(() => {
     let completedCount = 0;
     let workingCount = 0;
@@ -1196,141 +1220,155 @@ export function InAppAgentAssistantSystem({
         })}
       </div>
 
-      {/* 3. Dynamic Small AI Choice & Yes/No Popup Window */}
-      {activeChoiceDialog && (
-        <div
-          data-agent-choice-modal="true"
-          role="dialog"
-          aria-modal="true"
-          aria-label="نافذة اختيار المساعد الذكي"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs p-3 sm:p-4"
-          onClick={() => setActiveChoiceDialog(null)}
-        >
+      {/* 3. Dynamic Small AI Choice & Yes/No Popup Window (Portaled to document.body above layout layers) */}
+      {activeChoiceDialog &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4"
+            data-agent-choice-modal="true"
+            data-agent-companion="true"
+            role="dialog"
+            aria-modal="true"
+            aria-label="نافذة اختيار المساعد الذكي"
+            dir="rtl"
+            className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs p-3 sm:p-4"
+            onClick={closeChoiceDialog}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
-                  <Bot className="h-4 w-4" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[11.5px] font-semibold text-blue-700 truncate">
-                    {activeChoiceDialog.agentTitle}
-                  </p>
-                  <p className="text-xs font-medium text-slate-500 truncate">
-                    النافذة المستهدفة: {activeChoiceDialog.windowTitle}
-                  </p>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
+                    <Bot className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[11.5px] font-semibold text-blue-700 truncate">
+                      {activeChoiceDialog.agentTitle}
+                    </p>
+                    <p className="text-xs font-medium text-slate-500 truncate">
+                      النافذة المستهدفة: {activeChoiceDialog.windowTitle}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void speakQuietly(activeChoiceDialog.question)}
+                    aria-label="سماع سؤال الوكيل"
+                    className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition-colors"
+                  >
+                    <Volume2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeChoiceDialog}
+                    aria-label="إغلاق نافذة الاختيار"
+                    className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition-colors"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void speakQuietly(activeChoiceDialog.question)}
-                  aria-label="سماع سؤال الوكيل"
-                  className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition-colors"
-                >
-                  <Volume2 className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveChoiceDialog(null)}
-                  aria-label="إغلاق نافذة الاختيار"
-                  className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition-colors"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
+                <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 leading-relaxed">
+                  {activeChoiceDialog.question}
+                </h3>
+                <p className="text-xs leading-relaxed text-slate-600">{activeChoiceDialog.detailText}</p>
               </div>
-            </div>
 
-            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
-              <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 leading-relaxed">
-                {activeChoiceDialog.question}
-              </h3>
-              <p className="text-xs leading-relaxed text-slate-600">{activeChoiceDialog.detailText}</p>
-            </div>
-
-            {/* Primary Yes / No Buttons */}
-            {activeChoiceDialog.awaitingYesNo && (
-              <div className="grid grid-cols-2 gap-2.5">
-                {activeChoiceDialog.options
-                  .filter((o) => o.kind === 'yes' || o.kind === 'no')
-                  .map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() => void runChoiceOption(opt, activeChoiceDialog)}
-                      className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-[13px] font-bold leading-normal whitespace-nowrap transition-colors disabled:opacity-60 ${
-                        opt.kind === 'yes'
-                          ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
-                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
-                      }`}
-                    >
-                      {busyAction && opt.kind === 'yes' ? (
-                        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                      ) : opt.kind === 'yes' ? (
-                        <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <X className="h-4 w-4 shrink-0" />
-                      )}
-                      <span className="truncate">{opt.label}</span>
-                    </button>
-                  ))}
-              </div>
-            )}
-
-            {/* Dynamic Contextual Choices Created by the AI */}
-            {activeChoiceDialog.options.some((o) => o.kind === 'choice') && (
-              <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                <p className="text-[11px] font-semibold text-slate-500">
-                  خيارات سريعة مقترحة من الذكاء الاصطناعي:
-                </p>
-                <div className="space-y-1.5">
+              {/* Primary Yes / No Buttons */}
+              {activeChoiceDialog.awaitingYesNo && (
+                <div className="grid grid-cols-2 gap-2.5">
                   {activeChoiceDialog.options
-                    .filter((o) => o.kind === 'choice')
-                    .map((opt, idx) => (
+                    .filter((o) => o.kind === 'yes' || o.kind === 'no')
+                    .map((opt) => (
                       <button
                         key={opt.id}
                         type="button"
-                        disabled={busyAction}
-                        onClick={() => void runChoiceOption(opt, activeChoiceDialog)}
-                        className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-right text-xs font-semibold text-slate-800 hover:border-blue-300 hover:bg-blue-50/60 transition-colors disabled:opacity-60"
+                        onClick={() => {
+                          if (opt.kind === 'no' || opt.actionType === 'cancel') {
+                            void runChoiceOption(opt, activeChoiceDialog);
+                            return;
+                          }
+                          if (!busyAction) {
+                            void runChoiceOption(opt, activeChoiceDialog);
+                          }
+                        }}
+                        className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-[13px] font-bold leading-normal whitespace-nowrap transition-colors ${
+                          opt.kind === 'yes'
+                            ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                        }`}
                       >
+                        {busyAction && opt.kind === 'yes' ? (
+                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                        ) : opt.kind === 'yes' ? (
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        ) : (
+                          <X className="h-4 w-4 shrink-0" />
+                        )}
                         <span className="truncate">{opt.label}</span>
-                        <span className="font-mono text-[11px] text-slate-400 shrink-0">#{idx + 1}</span>
                       </button>
                     ))}
                 </div>
-              </div>
-            )}
-
-            {/* Voice Answer Bar ("قل نعم أو لا") */}
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => (micOn ? stopMic() : startMic())}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  micOn
-                    ? 'bg-rose-600 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {micOn ? <Mic className="h-3.5 w-3.5 animate-pulse" /> : <Mic className="h-3.5 w-3.5" />}
-                <span>{micOn ? 'يستمع الآن: قل "نعم" أو "لا"' : 'أجب بصوتك ("نعم" / "لا")'}</span>
-              </button>
-
-              {interimText && (
-                <span className="text-[11px] font-medium text-blue-700 truncate max-w-[140px]">
-                  {interimText}
-                </span>
               )}
+
+              {/* Dynamic Contextual Choices Created by the AI */}
+              {activeChoiceDialog.options.some((o) => o.kind === 'choice') && (
+                <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-slate-500">
+                    خيارات سريعة مقترحة من الذكاء الاصطناعي:
+                  </p>
+                  <div className="space-y-1.5">
+                    {activeChoiceDialog.options
+                      .filter((o) => o.kind === 'choice')
+                      .map((opt, idx) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            if (!busyAction) {
+                              void runChoiceOption(opt, activeChoiceDialog);
+                            }
+                          }}
+                          className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-right text-xs font-semibold text-slate-800 hover:border-blue-300 hover:bg-blue-50/60 transition-colors"
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          <span className="font-mono text-[11px] text-slate-400 shrink-0">#{idx + 1}</span>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Voice Answer Bar ("قل نعم أو لا") */}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => (micOn ? stopMic() : startMic())}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    micOn
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {micOn ? <Mic className="h-3.5 w-3.5 animate-pulse" /> : <Mic className="h-3.5 w-3.5" />}
+                  <span>{micOn ? 'يستمع الآن: قل "نعم" أو "لا"' : 'أجب بصوتك ("نعم" / "لا")'}</span>
+                </button>
+
+                {interimText && (
+                  <span className="text-[11px] font-medium text-blue-700 truncate max-w-[140px]">
+                    {interimText}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 }

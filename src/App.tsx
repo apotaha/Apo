@@ -1589,7 +1589,10 @@ export default function App() {
   }, []);
 
   // Apply a single explicit Demo Simulation frame (ONLY when Demo Mode is toggled on)
-  const applyDemoFrame = (frameIdx: number) => {
+  const applyDemoFrame = (
+    frameIdx: number,
+    options?: { suppressFloatingAlert?: boolean }
+  ) => {
     const frame = DEMO_BROWSER_SIMULATION_FRAMES[frameIdx];
     if (!frame || !activeTask) return;
 
@@ -1670,16 +1673,18 @@ export default function App() {
       }
     } else if (frameIdx === 5) {
       setDemoPlaying(false);
-      triggerAgentFloatingAlert({
-        kind: 'task_completed',
-        title: `انتهت مهمة: ${activeTask.title}`,
-        egyptianMessage:
-          'تمام كده! خلّصت جولة المتصفح بالكامل وحفظتلك التقرير النهائي. دوس على الزرار لو تحب تشوف النتيجة.',
-        detail: frame.event.detail,
-        taskId: activeTask.id,
-        taskTitle: activeTask.title,
-        requiresDecision: false,
-      });
+      if (!options?.suppressFloatingAlert) {
+        triggerAgentFloatingAlert({
+          kind: 'task_completed',
+          title: `انتهت مهمة: ${activeTask.title}`,
+          egyptianMessage:
+            'تمام كده! خلّصت جولة المتصفح بالكامل وحفظتلك التقرير النهائي. دوس على الزرار لو تحب تشوف النتيجة.',
+          detail: frame.event.detail,
+          taskId: activeTask.id,
+          taskTitle: activeTask.title,
+          requiresDecision: false,
+        });
+      }
     }
   };
 
@@ -2809,9 +2814,9 @@ export default function App() {
             );
           }
           if (engineStatus === 'demo_simulation') {
-            setDemoPlaying(true);
+            setDemoPlaying(false);
             setDemoFrameIndex(5);
-            applyDemoFrame(5);
+            applyDemoFrame(5, { suppressFloatingAlert: true });
           }
           setFloatingAlert(null);
           setNoticeBanner(

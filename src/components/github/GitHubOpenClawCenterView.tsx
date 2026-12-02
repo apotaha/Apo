@@ -2015,8 +2015,19 @@ export function GitHubOpenClawCenterView({
 
       {/* ==================== ACCOUNT PROFILE MODAL (ALL 13 REQUIRED FIELDS) ==================== */}
       {selectedAccountId && accountDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-xs p-4">
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 p-5 shadow-2xl space-y-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => {
+            setSelectedAccountId(null);
+            setAccountDetail(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 p-5 shadow-2xl space-y-4"
+          >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">

@@ -120,6 +120,8 @@ export class MadarGitHubOpenClawStore {
   public readonly db: DatabaseSync;
   public readonly dataDir: string;
   public readonly runtimesRoot: string;
+  private readonly devOsStore: MadarDeveloperOsStore;
+  private readonly infraStore: NodeInfraControlStore;
   private readonly aesKey: Buffer;
   private readonly now: () => number;
   private readonly fetchImpl: typeof fetch;
@@ -127,10 +129,12 @@ export class MadarGitHubOpenClawStore {
   private readonly activeRuntimeProcesses = new Map<string, { startedAtMs: number; workspaceDir: string; activeCount: number }>();
 
   constructor(
-    private readonly devOsStore: MadarDeveloperOsStore,
-    private readonly infraStore: NodeInfraControlStore,
+    devOsStore: MadarDeveloperOsStore,
+    infraStore: NodeInfraControlStore,
     options: GitHubOpenClawStoreOptions = {}
   ) {
+    this.devOsStore = devOsStore;
+    this.infraStore = infraStore;
     this.dataDir = options.dataDir ?? path.resolve(process.cwd(), '.madar-data');
     fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.runtimesRoot = path.join(this.dataDir, 'openclaw-runtimes');
