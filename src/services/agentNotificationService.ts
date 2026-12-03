@@ -258,12 +258,20 @@ export const agentNotificationService = {
         v.loop = shouldLoop;
         v.muted = true;
         v.defaultMuted = true;
+        try {
+          v.volume = 0;
+        } catch {
+          // ignore
+        }
         v.playsInline = true;
+        v.disablePictureInPicture = true;
+        (v as unknown as { disableRemotePlayback?: boolean }).disableRemotePlayback = true;
         v.preload = 'auto';
         v.style.cssText =
           'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;';
         v.onloadeddata = () => {
           v.muted = true;
+          v.defaultMuted = true;
           void v.play().catch(() => undefined);
         };
         v.onerror = () => {
@@ -281,9 +289,6 @@ export const agentNotificationService = {
       if (siVid) {
         siVid.style.zIndex = '1';
         siVid.style.opacity = '1';
-        siVid.onpause = () => {
-          void siVid.play().catch(() => undefined);
-        };
         videoStage.appendChild(siVid);
       }
 

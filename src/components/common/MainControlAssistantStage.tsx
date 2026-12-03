@@ -555,6 +555,7 @@ export function MainControlAssistantStage({
                   type="button"
                   data-plain-btn="true"
                   data-mic-toggle-btn="true"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={() =>
                     dispatchAssistantMicAction(
                       liveState.micMuted ||

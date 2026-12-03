@@ -107,32 +107,69 @@ export function AssistantAvatarVideoStage({
     prevSpeakingRef.current = liveSpeaking;
   }, [liveSpeaking]);
 
+  // Enforce silent video-only properties so video playback never acquires OS audio focus or conflicts with mic capture
+  const enforceSilentVideoOnly = (el: HTMLVideoElement | null) => {
+    if (!el) return;
+    el.muted = true;
+    el.defaultMuted = true;
+    try {
+      el.volume = 0;
+    } catch {
+      // ignore read-only volume on iOS
+    }
+    try {
+      (el as unknown as { disableRemotePlayback?: boolean }).disableRemotePlayback = true;
+    } catch {
+      // ignore
+    }
+    try {
+      const tracks = (el as unknown as { audioTracks?: ArrayLike<{ enabled: boolean }> }).audioTracks;
+      if (tracks) {
+        for (let i = 0; i < tracks.length; i += 1) {
+          tracks[i].enabled = false;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   // Keep BOTH silent and speaking videos continuously playing muted in the background.
   // Because the speaking video runs behind the silent video at all times, switching the
   // front silent layer's opacity is instantaneous with zero decode latency or blink.
   useEffect(() => {
     if (!active) return;
-    const silentEl = silentVideoRef.current;
-    if (silentEl) {
-      silentEl.muted = true;
-      silentEl.defaultMuted = true;
-      silentEl.playsInline = true;
-      silentEl.loop = true;
-      if (silentEl.paused) {
-        void silentEl.play().catch(() => undefined);
+    const ensureBothPlaying = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const silentEl = silentVideoRef.current;
+      if (silentEl) {
+        enforceSilentVideoOnly(silentEl);
+        silentEl.playsInline = true;
+        silentEl.loop = true;
+        if (silentEl.paused) {
+          void silentEl.play().catch(() => undefined);
+        }
       }
-    }
 
-    const speakEl = speakingVideoRef.current;
-    if (speakEl) {
-      speakEl.muted = true;
-      speakEl.defaultMuted = true;
-      speakEl.playsInline = true;
-      speakEl.loop = validSpeakingUrls.length <= 1;
-      if (speakEl.paused) {
-        void speakEl.play().catch(() => undefined);
+      const speakEl = speakingVideoRef.current;
+      if (speakEl) {
+        enforceSilentVideoOnly(speakEl);
+        speakEl.playsInline = true;
+        speakEl.loop = validSpeakingUrls.length <= 1;
+        if (speakEl.paused) {
+          void speakEl.play().catch(() => undefined);
+        }
       }
-    }
+    };
+
+    ensureBothPlaying();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        ensureBothPlaying();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [active, liveSpeaking, activeSpeakingUrl, activeSilentUrl, validSpeakingUrls.length]);
 
   const hasMultipleSpeakingVideos = validSpeakingUrls.length > 1;
@@ -156,22 +193,17 @@ export function AssistantAvatarVideoStage({
           muted
           playsInline
           disablePictureInPicture
+          disableRemotePlayback
           preload="auto"
           onLoadedData={(e) => {
-            e.currentTarget.muted = true;
-            e.currentTarget.defaultMuted = true;
+            enforceSilentVideoOnly(e.currentTarget);
             if (active && e.currentTarget.paused) {
               void e.currentTarget.play().catch(() => undefined);
             }
           }}
           onCanPlay={(e) => {
-            e.currentTarget.muted = true;
+            enforceSilentVideoOnly(e.currentTarget);
             if (active && e.currentTarget.paused) {
-              void e.currentTarget.play().catch(() => undefined);
-            }
-          }}
-          onPause={(e) => {
-            if (active) {
               void e.currentTarget.play().catch(() => undefined);
             }
           }}
@@ -214,23 +246,18 @@ export function AssistantAvatarVideoStage({
           muted
           playsInline
           disablePictureInPicture
+          disableRemotePlayback
           preload="auto"
           onLoadedData={(e) => {
-            e.currentTarget.muted = true;
-            e.currentTarget.defaultMuted = true;
+            enforceSilentVideoOnly(e.currentTarget);
             e.currentTarget.loop = true;
             if (active && e.currentTarget.paused) {
               void e.currentTarget.play().catch(() => undefined);
             }
           }}
           onCanPlay={(e) => {
-            e.currentTarget.muted = true;
+            enforceSilentVideoOnly(e.currentTarget);
             if (active && e.currentTarget.paused) {
-              void e.currentTarget.play().catch(() => undefined);
-            }
-          }}
-          onPause={(e) => {
-            if (active) {
               void e.currentTarget.play().catch(() => undefined);
             }
           }}

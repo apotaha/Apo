@@ -81,28 +81,28 @@ export function resolveAssistantVideoCandidates(rawUrl: string): string[] {
       const localBundled = mapKnownLocalBundledVideo(parsed.pathname);
 
       if (host === 'media.roohpro.com' && relPath) {
-        pushUnique(`${R2_PUBLIC_MEDIA_BASE}/${relPath}${parsed.search}`);
         pushUnique(localBundled);
+        pushUnique(`${R2_PUBLIC_MEDIA_BASE}/${relPath}${parsed.search}`);
         pushUnique(clean);
         return candidates;
       }
 
       if (host.endsWith('.r2.dev')) {
-        pushUnique(clean);
         pushUnique(localBundled);
+        pushUnique(clean);
         return candidates;
       }
 
-      pushUnique(clean);
       pushUnique(localBundled);
+      pushUnique(clean);
       return candidates;
     }
   } catch {
     // Fall through to direct candidate
   }
 
-  pushUnique(clean);
   pushUnique(mapKnownLocalBundledVideo(clean));
+  pushUnique(clean);
   return candidates;
 }
 
