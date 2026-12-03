@@ -18,13 +18,13 @@ enum class PermissionTarget(
     val howToEnableArabic: String,
 ) {
     RUNTIME_MICROPHONE(
-        titleArabic = "إذن الميكروفون للأوامر الصوتية",
+        titleArabic = "إذن الميكروفون للاستماع الصوتي الدائم",
         androidConstant = "android.permission.RECORD_AUDIO",
         minApiLevel = 23,
         isManualSystemSetting = false,
-        descriptionArabic = "يسمح باستخدام SpeechRecognizer الرسمي عند ضغطك يدوياً على زر الميكروفون.",
-        whyMadarNeedsArabic = "لاستقبال الأوامر الصوتية العربية دون أي تسجيل في الخلفية أو حفظ للملفات الصوتية.",
-        howToEnableArabic = "اضغط زر التفعيل لإظهار طلب Android الرسمي، ولا يُطلب تلقائياً عند التشغيل.",
+        descriptionArabic = "يسمح باستخدام SpeechRecognizer الرسمي للاستماع الدائم للأوامر مع إمكانية الكتم الفوري.",
+        whyMadarNeedsArabic = "لاستقبال الأوامر الصوتية العربية بشكل مباشر دون حفظ ملفات صوتية.",
+        howToEnableArabic = "اضغط سماح عند فتح التطبيق أو من هنا لتفعيل الميكروفون فوراً.",
     ),
     RUNTIME_CAMERA(
         titleArabic = "إذن الكاميرا للتحقق البصري",
@@ -96,7 +96,16 @@ enum class PermissionTarget(
         isManualSystemSetting = false,
         descriptionArabic = "صلاحية تشغيل المساعد العائم كخدمة أمامية بإشعار ظاهر دائماً للمستخدم.",
         whyMadarNeedsArabic = "لضمان عمل النافذة العائمة بشفافية وبوجود إشعار نظامي دائم يمكن إيقافه فوراً.",
-        howToEnableArabic = "مصرّح بها في النظام وتُفعّل عند تشغيل المساعد العائم يدوياً.",
+        howToEnableArabic = "مصرّح بها في النظام وتُفعّل عند تشغيل المساعد العائم.",
+    ),
+    BATTERY_OPTIMIZATION_EXEMPTION(
+        titleArabic = "استثناء تحسين البطارية للعمل المستمر",
+        androidConstant = "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        minApiLevel = 23,
+        isManualSystemSetting = true,
+        descriptionArabic = "يمنع النظام من إيقاف المساعد العائم أو قناة WSS عند إغلاق الشاشة أو التنقل بين التطبيقات.",
+        whyMadarNeedsArabic = "لإبقاء نافذة المساعد العائمة واستقبال الموافقات الصوتية فعّالة دائماً على الهاتف.",
+        howToEnableArabic = "اضغط فتح الإعداد ثم اختر (عدم التحسين / سماح) لتشغيل مدار دون انقطاع.",
     ),
 }
 

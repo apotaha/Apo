@@ -104,7 +104,7 @@ fun PermissionManagementTab(
                 border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
             ) {
                 Text(
-                    text = "قراءة فعلية مباشرة عبر Android APIs. لا يطلب التطبيق أي صلاحية تلقائياً عند التشغيل، ولا يفتح إعدادات النظام إلا بعد تأكيدك الصريح هنا، ويُعيد الفحص تلقائياً عند عودتك.",
+                    text = "قراءة فعلية مباشرة عبر Android APIs. يطلب التطبيق الأذونات الأساسية عند البدء مع إمكانية كتم المايك، ويفتح إعدادات Android الخاصة بعد موافقتك هنا ويُعيد الفحص تلقائياً عند عودتك.",
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFF1E3A8A),
@@ -247,21 +247,15 @@ fun SmartControlTab(
                             Text("تمرير عبر المحرك")
                         }
                         OutlinedButton(
-                            onClick = {
-                                if (voiceState.status == VoiceMicStatus.LISTENING) {
-                                    viewModel.stopVoiceListeningManually()
-                                } else {
-                                    viewModel.startVoiceListeningManually()
-                                }
-                            },
+                            onClick = { viewModel.toggleVoiceMute() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                if (voiceState.status == VoiceMicStatus.LISTENING) Icons.Default.MicOff else Icons.Default.Mic,
+                                if (voiceState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
                                 contentDescription = null,
                             )
                             Text(
-                                text = if (voiceState.status == VoiceMicStatus.LISTENING) "إيقاف المايك" else "أمر صوتي عربي",
+                                text = if (voiceState.isMuted) "تشغيل المايك (مكتوم)" else "كتم المايك",
                                 fontSize = 12.sp,
                             )
                         }

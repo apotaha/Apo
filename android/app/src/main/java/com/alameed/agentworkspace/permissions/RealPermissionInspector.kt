@@ -170,6 +170,28 @@ class RealPermissionInspector(
                     },
                 )
             }
+
+            PermissionTarget.BATTERY_OPTIMIZATION_EXEMPTION -> {
+                val declared = bridge.isPermissionDeclaredInManifest(target.androidConstant)
+                val status = when {
+                    !declared -> RealPermissionStatus.UNSUPPORTED
+                    bridge.isIgnoringBatteryOptimizations() -> RealPermissionStatus.GRANTED
+                    else -> RealPermissionStatus.MANUAL_REQUIRED
+                }
+                PermissionInspectionResult(
+                    target = target,
+                    titleArabic = target.titleArabic,
+                    androidConstant = target.androidConstant,
+                    status = status,
+                    sdkIntChecked = sdk,
+                    isDeclaredOrRegistered = declared,
+                    reasonArabic = when (status) {
+                        RealPermissionStatus.GRANTED -> "التطبيق مستثنى فعلياً من قيود توفير البطارية للعمل المستمر."
+                        RealPermissionStatus.MANUAL_REQUIRED -> "يتطلب موافقة يدوية لتعطيل تحسين البطارية لضمان عدم إغلاق المساعد."
+                        else -> "صلاحية REQUEST_IGNORE_BATTERY_OPTIMIZATIONS غير مصرح بها في Manifest."
+                    },
+                )
+            }
         }
     }
 

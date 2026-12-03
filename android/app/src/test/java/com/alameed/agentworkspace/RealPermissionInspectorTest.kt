@@ -69,4 +69,21 @@ class RealPermissionInspectorTest {
             oldApiInspector.inspect(PermissionTarget.RUNTIME_POST_NOTIFICATIONS).status,
         )
     }
+
+    @Test
+    fun `inspects battery optimization exemption truthfully`() {
+        val batteryPerm = PermissionTarget.BATTERY_OPTIMIZATION_EXEMPTION.androidConstant
+        val grantedInspector = RealPermissionInspector(
+            object : SystemPermissionBridge by ConfigurableBridge(
+                sdkInt = 35,
+                declaredPerms = setOf(batteryPerm),
+            ) {
+                override fun isIgnoringBatteryOptimizations() = true
+            },
+        )
+        assertEquals(
+            RealPermissionStatus.GRANTED,
+            grantedInspector.inspect(PermissionTarget.BATTERY_OPTIMIZATION_EXEMPTION).status,
+        )
+    }
 }

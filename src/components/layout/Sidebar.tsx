@@ -14,6 +14,7 @@ import {
   Globe,
   KeyRound,
   Layers,
+  ListChecks,
   MessageSquareText,
   PackageCheck,
   Send,
@@ -105,6 +106,17 @@ export function Sidebar({
       active3dClass:
         'bg-gradient-to-b from-emerald-500 to-emerald-600 text-white border-emerald-300/60 shadow-[0_4px_0_#047857,0_10px_18px_-6px_rgba(16,185,129,0.48),inset_0_1.5px_0_rgba(255,255,255,0.45)]',
       iconTileClass: 'bg-emerald-50 text-emerald-600 border-emerald-200/80',
+    },
+    {
+      id: 'executed_commands',
+      label: 'الأوامر المنفّذة',
+      techLabel: 'Commands Log',
+      icon: ListChecks,
+      accentBg: 'bg-amber-50 border-amber-200',
+      accentText: 'text-amber-700',
+      active3dClass:
+        'bg-gradient-to-b from-amber-400 to-amber-600 text-slate-950 border-amber-300/70 shadow-[0_4px_0_#b45309,0_10px_18px_-6px_rgba(245,158,11,0.48),inset_0_1.5px_0_rgba(255,255,255,0.75)]',
+      iconTileClass: 'bg-amber-50 text-amber-700 border-amber-200/80',
     },
     {
       id: 'browser',

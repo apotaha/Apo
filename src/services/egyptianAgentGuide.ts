@@ -43,6 +43,7 @@ export const SECTION_ARABIC_NAMES: Record<NavSectionId, string> = {
   api_keys: 'مركز إدارة مفاتيح الخدمات',
   github_openclaw: 'مركز حسابات GitHub وتشغيل OpenClaw',
   cloud_infra: 'سحابة Cloudflare والخادم',
+  executed_commands: 'صفحة الأوامر المنفّذة والمرتّبة',
   settings: 'الربط والإعدادات السحابية',
 };
 

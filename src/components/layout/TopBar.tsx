@@ -41,6 +41,12 @@ const PRIMARY_TABS: Array<{
       'bg-gradient-to-b from-emerald-500 to-emerald-600 text-white border-emerald-300/60 shadow-[0_3px_0_#047857,0_6px_14px_-4px_rgba(16,185,129,0.45),inset_0_1.5px_0_rgba(255,255,255,0.45)]',
   },
   {
+    id: 'executed_commands',
+    label: 'الأوامر المنفّذة',
+    activeColor:
+      'bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 border-amber-200 shadow-[0_3px_0_#b45309,0_6px_14px_-4px_rgba(245,158,11,0.45),inset_0_1.5px_0_rgba(255,255,255,0.75)]',
+  },
+  {
     id: 'phone_guard',
     label: 'حارس الهاتف',
     activeColor:
@@ -143,23 +149,23 @@ export function TopBar({
   return (
     <header
       style={{ perspective: '1000px' }}
-      className="sticky top-0 z-30 flex h-14 lg:h-16 items-center justify-between gap-2.5 border-b border-slate-200/90 bg-gradient-to-b from-white via-[#fafcff] to-[#eff4fc] backdrop-blur-2xl px-3 sm:px-6 shadow-[0_10px_28px_-12px_rgba(37,99,235,0.22),0_3px_0_0_rgba(226,232,240,0.85),inset_0_1.5px_0_rgba(255,255,255,0.98)]"
+      className="sticky top-0 z-30 flex h-12 lg:h-14 items-center justify-between gap-2 border-b border-slate-200/90 bg-gradient-to-b from-white via-[#fafcff] to-[#eff4fc] backdrop-blur-2xl px-2.5 sm:px-5 shadow-[0_10px_28px_-12px_rgba(37,99,235,0.22),0_3px_0_0_rgba(226,232,240,0.85),inset_0_1.5px_0_rgba(255,255,255,0.98)]"
     >
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="فتح القائمة الجانبية"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-100 text-slate-700 shadow-[0_3px_0_#cbd5e1,0_4px_10px_-4px_rgba(15,23,42,0.12),inset_0_1.5px_0_#ffffff] active:translate-y-[1.5px] hover:bg-slate-50 transition-all lg:hidden"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-100 text-slate-700 shadow-[0_2.5px_0_#cbd5e1,0_4px_10px_-4px_rgba(15,23,42,0.12),inset_0_1.5px_0_#ffffff] active:translate-y-[1.5px] hover:bg-slate-50 transition-all lg:hidden"
         >
-          <Menu className="h-5 w-5" />
+          <Menu className="h-4 w-4" />
         </button>
 
         <button
           type="button"
           data-plain-btn="true"
           onClick={() => onSelectSection('workspace')}
-          className="text-sm sm:text-base font-bold bg-gradient-to-r from-blue-600 via-emerald-600 to-rose-500 bg-clip-text text-transparent whitespace-nowrap truncate"
+          className="text-xs sm:text-sm font-bold bg-gradient-to-r from-blue-600 via-emerald-600 to-rose-500 bg-clip-text text-transparent whitespace-nowrap truncate"
         >
           مساحة عمل الوكلاء
         </button>
@@ -167,7 +173,7 @@ export function TopBar({
 
       <nav
         aria-label="تبويبات غرفة التحكم"
-        className="hidden xl:flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1"
+        className="hidden xl:flex items-center gap-1 overflow-x-auto no-scrollbar py-1"
       >
         {PRIMARY_TABS.map((tab) => {
           const isActive = activeSection === tab.id;
@@ -176,10 +182,10 @@ export function TopBar({
               key={tab.id}
               type="button"
               onClick={() => onSelectSection(tab.id)}
-              className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-all whitespace-nowrap shrink-0 active:translate-y-[1.5px] ${
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all whitespace-nowrap shrink-0 active:translate-y-[1.5px] ${
                 isActive
                   ? `-translate-y-[1px] ${tab.activeColor}`
-                  : 'border-slate-200/90 bg-gradient-to-b from-white to-slate-100/95 text-slate-700 shadow-[0_2.5px_0_#cbd5e1,inset_0_1px_0_#ffffff] hover:text-slate-900 hover:-translate-y-[1px]'
+                  : 'border-slate-200/90 bg-gradient-to-b from-white to-slate-100/95 text-slate-700 shadow-[0_2px_0_#cbd5e1,inset_0_1px_0_#ffffff] hover:text-slate-900 hover:-translate-y-[1px]'
               }`}
             >
               {tab.label}
@@ -188,7 +194,7 @@ export function TopBar({
         })}
       </nav>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0">
         <PWAInstallButton compact />
 
         <button
@@ -196,12 +202,12 @@ export function TopBar({
           onClick={() => void handleQuickSpeak()}
           aria-label="تحدّث مع المساعد الشخصي للعميد"
           title="تحدّث مع المساعد الشخصي للعميد"
-          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-rose-200 bg-gradient-to-b from-white to-rose-50 text-rose-600 shadow-[0_3px_0_#fecdd3,inset_0_1.5px_0_#ffffff] hover:bg-rose-100 active:translate-y-[1.5px] transition-all shrink-0"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-rose-200 bg-gradient-to-b from-white to-rose-50 text-rose-600 shadow-[0_2.5px_0_#fecdd3,inset_0_1.5px_0_#ffffff] hover:bg-rose-100 active:translate-y-[1.5px] transition-all shrink-0"
         >
           {speakingGreeting ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
-            <Volume2 className="h-4 w-4" />
+            <Volume2 className="h-3.5 w-3.5" />
           )}
         </button>
 
@@ -209,13 +215,13 @@ export function TopBar({
           type="button"
           onClick={() => onSelectSection('chat')}
           aria-label="المحادثة الشاملة"
-          className={`xl:hidden inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-2 text-xs font-bold transition-all whitespace-nowrap shrink-0 active:translate-y-[1.5px] ${
+          className={`xl:hidden inline-flex h-8 items-center gap-1 rounded-xl border px-2 sm:px-2.5 py-1 text-[11px] font-bold transition-all whitespace-nowrap shrink-0 active:translate-y-[1.5px] ${
             activeSection === 'chat'
-              ? 'border-emerald-400 bg-gradient-to-b from-emerald-500 to-emerald-600 text-white shadow-[0_3px_0_#047857,inset_0_1.5px_0_rgba(255,255,255,0.45)]'
-              : 'border-emerald-200 bg-gradient-to-b from-white to-emerald-50 text-emerald-700 shadow-[0_3px_0_#a7f3d0,inset_0_1.5px_0_#ffffff] hover:bg-emerald-50'
+              ? 'border-emerald-400 bg-gradient-to-b from-emerald-500 to-emerald-600 text-white shadow-[0_2.5px_0_#047857,inset_0_1.5px_0_rgba(255,255,255,0.45)]'
+              : 'border-emerald-200 bg-gradient-to-b from-white to-emerald-50 text-emerald-700 shadow-[0_2.5px_0_#a7f3d0,inset_0_1.5px_0_#ffffff] hover:bg-emerald-50'
           }`}
         >
-          <MessageSquareText className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <MessageSquareText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">المحادثة</span>
         </button>
 
@@ -224,9 +230,9 @@ export function TopBar({
           onClick={onOpenNewTask}
           aria-label="مهمة جديدة"
           title="مهمة جديدة"
-          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-blue-400/50 bg-gradient-to-b from-blue-500 via-blue-600 to-emerald-600 text-white active:translate-y-[1.5px] hover:brightness-105 transition-all shrink-0 shadow-[0_3px_0_#1e3a8a,0_8px_18px_-6px_rgba(37,99,235,0.5),inset_0_1.5px_0_rgba(255,255,255,0.5)]"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-blue-400/50 bg-gradient-to-b from-blue-500 via-blue-600 to-emerald-600 text-white active:translate-y-[1.5px] hover:brightness-105 transition-all shrink-0 shadow-[0_2.5px_0_#1e3a8a,0_6px_14px_-6px_rgba(37,99,235,0.5),inset_0_1.5px_0_rgba(255,255,255,0.5)]"
         >
-          <Plus className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
         </button>
       </div>
     </header>

@@ -28,11 +28,14 @@ import {
   isAgentCurrentlySpeaking,
   isLikelySelfEchoTranscript,
   speakEgyptianVoice,
+  stopAgentTtsPlayback,
 } from '../../services/geminiLiveAudioService';
 import { resolveApiUrl } from '../../services/apiBaseUrl';
 import { agentRulesService } from '../../services/agentRulesService';
 import { telegramClient } from '../../services/telegramClient';
 import { githubOpenClawClient } from '../../services/githubOpenClawClient';
+import { buildWorkspaceAwarenessSummary } from '../../services/assistantLiveBridge';
+import { buildSpokenReviewOfCommands } from '../../services/orderedCommandHistoryService';
 import { AssistantAvatarVideoStage } from './AssistantAvatarVideoStage';
 
 interface InAppAgentAssistantSystemProps {
@@ -165,7 +168,9 @@ export function InAppAgentAssistantSystem({
       mainEl.style.position = 'relative';
     }
 
-    const mainRect = mainEl.getBoundingClientRect();
+    const noticeLayerEl = mainEl.querySelector<HTMLElement>('[data-window-notice-layer="true"]');
+    const coordinateRoot = (noticeLayerEl?.offsetParent as HTMLElement | null) || mainEl;
+    const rootRect = coordinateRoot.getBoundingClientRect();
     const candidates = Array.from(mainEl.querySelectorAll<HTMLElement>(WINDOW_SELECTOR));
     const seenTitleCounts = new Map<string, number>();
     const accepted: DetectedAppWindow[] = [];
@@ -173,7 +178,10 @@ export function InAppAgentAssistantSystem({
     for (const el of candidates) {
       if (
         el.tagName === 'BUTTON' ||
+        el.getAttribute('data-foreground-sheet') === 'true' ||
         el.closest('button') ||
+        el.closest('[data-main-assistant-stage="true"]') ||
+        el.closest('[data-assistant-video-stage="true"]') ||
         el.closest('[data-agent-ribbon="true"]') ||
         el.closest('[data-agent-choice-modal="true"]') ||
         el.closest('[data-window-notice-layer="true"]') ||
@@ -192,9 +200,9 @@ export function InAppAgentAssistantSystem({
         continue;
       }
 
-      const relTop = Math.round(rect.top - mainRect.top);
-      const relBottom = Math.round(rect.bottom - mainRect.top);
-      const relLeft = Math.round(rect.left - mainRect.left);
+      const relTop = Math.round(rect.top - rootRect.top);
+      const relBottom = Math.round(rect.bottom - rootRect.top);
+      const relLeft = Math.round(rect.left - rootRect.left);
 
       // Avoid pinning two badges at the exact same corner of nested containers
       const overlaps = accepted.some(
@@ -294,12 +302,7 @@ export function InAppAgentAssistantSystem({
   const speakQuietly = useCallback(async (text: string) => {
     speakingRef.current = true;
     try {
-      recognitionRef.current?.stop();
-    } catch {
-      // ignore
-    }
-    try {
-      await speakEgyptianVoice(text, 'egyptian_female');
+      await speakEgyptianVoice(text, 'egyptian_female', { priority: 'popup' });
     } catch {
       // ignore tts errors
     } finally {
@@ -436,6 +439,9 @@ export function InAppAgentAssistantSystem({
                   mode: 'auto',
                   rulesSummary: agentRulesService.buildPrimaryRulesReferenceSummary(rules),
                   activeTaskTitle: activeTask?.title || dialog.windowTitle,
+                  screenContext: buildWorkspaceAwarenessSummary({
+                    activeTaskTitle: activeTask?.title || dialog.windowTitle,
+                  }),
                 }),
               }).finally(() => window.clearTimeout(timeoutId));
               const data = (await res.json().catch(() => ({}))) as {
@@ -598,6 +604,13 @@ export function InAppAgentAssistantSystem({
         const msg = `تم الانتقال تلقائياً إلى "${parsed.label}".`;
         markWindowCompletedAtBottom(targetWinId, msg);
         void speakQuietly(msg);
+        return;
+      }
+
+      if (parsed.kind === 'review_commands') {
+        const summary = buildSpokenReviewOfCommands();
+        markWindowCompletedAtBottom(targetWinId, summary);
+        void speakQuietly(summary);
         return;
       }
 
@@ -782,69 +795,162 @@ export function InAppAgentAssistantSystem({
             mode: 'auto',
             rulesSummary: agentRulesService.buildPrimaryRulesReferenceSummary(rules),
             activeTaskTitle: activeTask?.title || targetWinTitle,
+            screenContext: buildWorkspaceAwarenessSummary({
+              activeTaskTitle: activeTask?.title || targetWinTitle,
+            }),
           }),
         }).finally(() => window.clearTimeout(timeoutId));
         const data = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
+          actionType?: 'chat_reply' | 'create_task' | 'decision_needed' | 'build_app' | 'open_site';
+          executionRequested?: boolean;
           replyText?: string;
           requiresDecision?: boolean;
           decisionQuestion?: string;
+          decisionChoices?: Array<{
+            id: string;
+            label: string;
+            tone?: 'yes' | 'no' | 'neutral';
+            actionKind?: string;
+            followUpPrompt?: string;
+          }>;
+          suggestedChoices?: Array<{
+            id: string;
+            label: string;
+            kind?: 'explore' | 'yes' | 'no' | 'execute_now' | 'schedule';
+            followUpPrompt?: string;
+          }>;
           taskPlan?: { title?: string; prompt?: string };
+          proposedTaskPlan?: { title?: string; prompt?: string };
         };
 
-        if (data.ok && data.requiresDecision && data.decisionQuestion) {
+        if (data.ok && (data.requiresDecision || data.actionType === 'decision_needed')) {
+          const question = data.decisionQuestion || data.replyText || 'هل توافق على متابعة هذه الخطوة؟';
+          const rawChoices = data.decisionChoices ?? [];
+          const hasExplicitYesNo = rawChoices.some((c) => c.tone === 'yes' || c.tone === 'no');
+          const mappedOptions: AgentChoiceOption[] = hasExplicitYesNo
+            ? rawChoices.map((c) => ({
+                id: c.id,
+                label: c.label,
+                kind: c.tone === 'yes' ? 'yes' : c.tone === 'no' ? 'no' : 'choice',
+                actionType: c.tone === 'no' ? 'cancel' : 'create_task',
+                payload:
+                  c.tone === 'no'
+                    ? undefined
+                    : {
+                        title: data.taskPlan?.title || c.label.slice(0, 48),
+                        prompt: c.followUpPrompt || data.taskPlan?.prompt || clean,
+                      },
+              }))
+            : [
+                {
+                  id: 'rule-yes',
+                  label: 'نعم، نفّذ الآن',
+                  kind: 'yes',
+                  actionType: 'create_task',
+                  payload: {
+                    title: data.taskPlan?.title || clean.slice(0, 48),
+                    prompt: data.taskPlan?.prompt || clean,
+                  },
+                },
+                {
+                  id: 'rule-no',
+                  label: 'لا، إيقاف',
+                  kind: 'no',
+                  actionType: 'cancel',
+                },
+                ...rawChoices.map((c) => ({
+                  id: c.id,
+                  label: c.label,
+                  kind: 'choice' as const,
+                  actionType: 'ask_ai_chat' as const,
+                  payload: { prompt: c.followUpPrompt || c.label },
+                })),
+              ];
+
           setActiveChoiceDialog({
             id: `dlg-rule-${Date.now()}`,
             windowId: targetWinId,
             windowTitle: targetWinTitle,
             sectionId: activeSection,
             agentTitle: `الوكيل المخصص · ${SECTION_ARABIC_NAMES[activeSection]}`,
-            question: data.decisionQuestion,
+            question,
             detailText: data.replyText || 'تتطلب هذه الخطوة موافقتك وفقاً للقواعد المرجعية.',
             awaitingYesNo: true,
             pendingUtterance: clean,
-            options: [
-              {
-                id: 'rule-yes',
-                label: 'نعم، نفّذ الآن',
-                kind: 'yes',
-                actionType: 'create_task',
-                payload: {
-                  title: data.taskPlan?.title || clean.slice(0, 48),
-                  prompt: data.taskPlan?.prompt || clean,
-                },
-              },
-              {
-                id: 'rule-no',
-                label: 'لا، إيقاف',
-                kind: 'no',
-                actionType: 'cancel',
-              },
-            ],
+            options: mappedOptions,
             createdAt: new Date().toTimeString().slice(0, 8),
           });
-          void speakQuietly(data.decisionQuestion);
+          void speakQuietly(question);
           return;
         }
 
-        const taskTitle = data.taskPlan?.title || clean.slice(0, 48);
-        onCreateInternalTask({
-          title: taskTitle,
-          prompt: data.taskPlan?.prompt || clean,
+        const shouldExecute =
+          data.ok && data.actionType === 'create_task' && data.executionRequested === true;
+
+        if (shouldExecute) {
+          const taskTitle = data.taskPlan?.title || clean.slice(0, 48);
+          onCreateInternalTask({
+            title: taskTitle,
+            prompt: data.taskPlan?.prompt || clean,
+          });
+          const doneMsg =
+            data.replyText?.slice(0, 180) ||
+            `تم بدء تنفيذ أمرك "${taskTitle}" داخل التطبيق.`;
+          markWindowCompletedAtBottom(targetWinId, doneMsg);
+          void speakQuietly(doneMsg);
+          return;
+        }
+
+        // Conversational / topic-exploration reply: open the 3D neon floating choice modal with topic options + explicit Execute option
+        const candidateTitle = data.proposedTaskPlan?.title || data.taskPlan?.title || clean.slice(0, 48);
+        const topicChoices: AgentChoiceOption[] = (data.suggestedChoices ?? []).map((sc) => {
+          const optionPayload: Record<string, string | boolean> =
+            sc.kind === 'execute_now'
+              ? { title: candidateTitle, prompt: data.proposedTaskPlan?.prompt || clean }
+              : { prompt: sc.followUpPrompt || sc.label };
+          return {
+            id: sc.id,
+            label: sc.label,
+            kind: sc.kind === 'execute_now' || sc.kind === 'yes' ? 'yes' : sc.kind === 'no' ? 'no' : 'choice',
+            actionType: sc.kind === 'no' ? 'cancel' : sc.kind === 'execute_now' ? 'create_task' : 'ask_ai_chat',
+            payload: optionPayload,
+          };
         });
-        const doneMsg =
-          data.replyText?.slice(0, 180) ||
-          `تم تنفيذ أمرك "${taskTitle}" تلقائياً داخل التطبيق دون الحاجة للنقر على الأزرار.`;
-        markWindowCompletedAtBottom(targetWinId, doneMsg);
-        void speakQuietly(doneMsg);
+
+        const replyLine = data.replyText || `فهمت قصدك في "${clean}" — تحب نناقش التفاصيل ولا نبدأ التنفيذ؟`;
+        setActiveChoiceDialog({
+          id: `dlg-chat-${Date.now()}`,
+          windowId: targetWinId,
+          windowTitle: targetWinTitle,
+          sectionId: activeSection,
+          agentTitle: `المساعد الذكي · ${SECTION_ARABIC_NAMES[activeSection]}`,
+          question: replyLine.slice(0, 160),
+          detailText: replyLine,
+          awaitingYesNo: true,
+          pendingUtterance: clean,
+          options: [
+            {
+              id: 'exec-explicit-yes',
+              label: 'نعم — تنفيذ المهمة الآن',
+              kind: 'yes',
+              actionType: 'create_task',
+              payload: { title: candidateTitle, prompt: data.proposedTaskPlan?.prompt || clean },
+            },
+            {
+              id: 'exec-explicit-no',
+              label: 'لا، نكمل نقاش بس',
+              kind: 'no',
+              actionType: 'cancel',
+            },
+            ...topicChoices.filter((tc) => tc.kind === 'choice'),
+          ],
+          createdAt: new Date().toTimeString().slice(0, 8),
+        });
+        void speakQuietly(replyLine);
       } catch {
-        onCreateInternalTask({
-          title: clean.slice(0, 48),
-          prompt: clean,
-        });
-        const fallbackMsg = `تم تسجيل وتشغيل "${clean}" تلقائياً داخل التطبيق.`;
-        markWindowCompletedAtBottom(targetWinId, fallbackMsg);
-        void speakQuietly(fallbackMsg);
+        setWindowStatuses((prev) => ({ ...prev, [targetWinId]: 'red_pending' }));
+        setLastFeedback('تعذر الوصول لخادم الذكاء الاصطناعي حالياً — لم يتم تنفيذ أي إجراء بدون تأكيد.');
       } finally {
         setBusyAction(false);
       }
@@ -926,20 +1032,12 @@ export function InAppAgentAssistantSystem({
       if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
       restartTimerRef.current = setTimeout(() => {
         if (!wantMicRef.current) return;
-        if (speakingRef.current || isAgentCurrentlySpeaking()) {
-          scheduleRestart(fn, 350);
-          return;
-        }
         fn();
       }, ms);
     };
 
     const launch = () => {
       if (!wantMicRef.current) return;
-      if (speakingRef.current || isAgentCurrentlySpeaking()) {
-        scheduleRestart(launch, 350);
-        return;
-      }
       try {
         const rec = new SpeechRec();
         rec.lang = 'ar-EG';
@@ -948,10 +1046,6 @@ export function InAppAgentAssistantSystem({
         rec.maxAlternatives = 1;
 
         rec.onresult = (ev) => {
-          if (speakingRef.current || isAgentCurrentlySpeaking()) {
-            setInterimText('');
-            return;
-          }
           let interim = '';
           const finals: string[] = [];
           for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
@@ -963,11 +1057,19 @@ export function InAppAgentAssistantSystem({
               interim += `${txt} `;
             }
           }
-          setInterimText(interim.trim());
+          const trimmedInterim = interim.trim();
+          const speakingNow = speakingRef.current || isAgentCurrentlySpeaking();
+          if (!trimmedInterim || !speakingNow || !isLikelySelfEchoTranscript(trimmedInterim)) {
+            setInterimText(trimmedInterim);
+          }
           if (finals.length > 0) {
             const full = finals.join(' ').trim();
             setInterimText('');
             if (!full || isLikelySelfEchoTranscript(full)) return;
+            if (speakingNow) {
+              stopAgentTtsPlayback('user_barge_in');
+              speakingRef.current = false;
+            }
             void handleCommandRef.current(full);
           }
         };
@@ -980,13 +1082,13 @@ export function InAppAgentAssistantSystem({
             return;
           }
           if (wantMicRef.current) {
-            scheduleRestart(launch, 220);
+            scheduleRestart(launch, 160);
           }
         };
 
         rec.onend = () => {
           if (wantMicRef.current) {
-            scheduleRestart(launch, 200);
+            scheduleRestart(launch, 160);
           }
         };
 
@@ -1013,6 +1115,7 @@ export function InAppAgentAssistantSystem({
   }, [stopMic]);
 
   const closeChoiceDialog = useCallback(() => {
+    stopAgentTtsPlayback('popup_dismissed');
     setActiveChoiceDialog(null);
     setBusyAction(false);
   }, []);
@@ -1043,26 +1146,34 @@ export function InAppAgentAssistantSystem({
 
   return (
     <>
-      {/* 1. Dedicated In-App Page Agent Bar (Always Present Inside Every Page) */}
+      {/* 1. Compact Floating Page Agent Bar (Adapts cleanly across every section) */}
       <div
         data-agent-ribbon="true"
-        className="rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.14)] backdrop-blur-md"
+        className="rounded-2xl border border-slate-200/90 bg-white/90 px-2.5 py-1.5 shadow-[0_8px_20px_-14px_rgba(15,23,42,0.16)] backdrop-blur-xl transition-all"
       >
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white shadow-xs">
-              <Bot className="h-4 w-4 text-sky-400" />
+        <div
+          className={`flex flex-col gap-1.5 lg:items-center lg:justify-between ${
+            ['dev_os', 'chat', 'agents', 'live_ops', 'github_openclaw', 'cloud_infra'].includes(
+              activeSection
+            )
+              ? 'lg:flex-row-reverse'
+              : 'lg:flex-row'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white shadow-xs">
+              <Bot className="h-3.5 w-3.5 text-sky-400" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs leading-normal">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-tight">
                 <span className="font-display font-bold text-slate-900 whitespace-nowrap">
                   المساعد المخصص: {SECTION_ARABIC_NAMES[activeSection]}
                 </span>
                 <span aria-hidden="true" className="text-slate-300">
                   ·
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-rose-600 tabular-nums whitespace-nowrap">
-                  <span className="h-2 w-2 rounded-full bg-rose-600 shrink-0" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1 font-medium text-rose-600 tabular-nums whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-rose-600 shrink-0" aria-hidden="true" />
                   <span>{counts.redCount} جاهزة</span>
                 </span>
                 {counts.workingCount > 0 && (
@@ -1070,8 +1181,8 @@ export function InAppAgentAssistantSystem({
                     <span aria-hidden="true" className="text-slate-300">
                       ·
                     </span>
-                    <span className="inline-flex items-center gap-1.5 font-medium text-emerald-600 tabular-nums whitespace-nowrap">
-                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-600 tabular-nums whitespace-nowrap">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" aria-hidden="true" />
                       <span>{counts.workingCount} ينفذ</span>
                     </span>
                   </>
@@ -1079,12 +1190,12 @@ export function InAppAgentAssistantSystem({
                 <span aria-hidden="true" className="text-slate-300">
                   ·
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-amber-600 tabular-nums whitespace-nowrap">
-                  <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1 font-medium text-amber-600 tabular-nums whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" aria-hidden="true" />
                   <span>{counts.completedCount} مكتملة بالأسفل</span>
                 </span>
               </div>
-              <p className="text-[11.5px] leading-relaxed text-slate-500 truncate mt-0.5">
+              <p className="text-[10.5px] leading-snug text-slate-500 truncate">
                 {interimText ? (
                   <span className="font-semibold text-blue-700">جاري سماعك: {interimText}...</span>
                 ) : selectedWindow ? (
@@ -1099,17 +1210,17 @@ export function InAppAgentAssistantSystem({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => (micOn ? stopMic() : startMic())}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+              className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all whitespace-nowrap shrink-0 ${
                 micOn
-                  ? 'bg-rose-600 text-white shadow-sm hover:bg-rose-700'
+                  ? 'bg-rose-600 text-white shadow-xs hover:bg-rose-700'
                   : 'bg-slate-900 text-white hover:bg-slate-800'
               }`}
             >
-              {micOn ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-emerald-400" />}
+              {micOn ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3 text-emerald-400" />}
               <span>{micOn ? 'إيقاف الصوت' : 'تكلّم لتنفيذ أمر داخلي'}</span>
             </button>
 
@@ -1121,22 +1232,22 @@ export function InAppAgentAssistantSystem({
                 setCommandDraft('');
                 void handleInternalCommand(txt);
               }}
-              className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-[200px]"
+              className="flex items-center gap-1 flex-1 sm:flex-initial min-w-[170px]"
             >
               <input
                 type="text"
                 value={commandDraft}
                 onChange={(e) => setCommandDraft(e.target.value)}
                 placeholder="أمر داخلي سريع (مثلاً: أضف قاعدة...)"
-                className="min-h-[38px] w-full sm:w-52 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+                className="min-h-[30px] w-full sm:w-44 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!commandDraft.trim() || busyAction}
                 aria-label="إرسال الأمر للوكيل"
-                className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                className="inline-flex min-h-[30px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
               >
-                <Send className="h-3.5 w-3.5" />
+                <Send className="h-3 w-3" />
               </button>
             </form>
 
@@ -1155,9 +1266,9 @@ export function InAppAgentAssistantSystem({
                 };
                 handleWindowNoticeClick(target);
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/80 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3 w-3" />
               <span>نافذة اختيارات</span>
             </button>
           </div>
@@ -1221,7 +1332,7 @@ export function InAppAgentAssistantSystem({
         })}
       </div>
 
-      {/* 3. Dynamic Small AI Choice & Yes/No Popup Window (Portaled to document.body above layout layers) */}
+      {/* 3. Dynamic 3D Yellow-Neon AI Choice & Yes/No Overlay Window (Keeps Upper Video Visible!) */}
       {activeChoiceDialog &&
         createPortal(
           <div
@@ -1231,150 +1342,164 @@ export function InAppAgentAssistantSystem({
             aria-modal="true"
             aria-label="نافذة اختيار المساعد الذكي"
             dir="rtl"
-            className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs p-3 sm:p-4"
+            className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-4"
             onClick={closeChoiceDialog}
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="relative z-10 flex w-full max-w-md max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+              className="relative z-10 flex w-full max-w-[400px] flex-col overflow-hidden rounded-3xl bg-slate-950 madar-3d-neon-frame animate-floating-3d-enter"
             >
-              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-                <AssistantAvatarVideoStage
-                  active={Boolean(activeChoiceDialog)}
-                  compactFallback
-                />
+              {/* Unobstructed Square Assistant Video Stage with Overlaid Translucent Glass Question & Choices */}
+              <AssistantAvatarVideoStage
+                active={Boolean(activeChoiceDialog)}
+                sticky={false}
+                compactFallback
+                overlay={
+                  <>
+                    {/* Compact Top Header Bar Over Video */}
+                    <div className="pointer-events-auto flex items-center justify-between gap-2 bg-gradient-to-b from-slate-950/90 via-slate-950/45 to-transparent px-3 pt-2.5 pb-6">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-yellow-300/70 bg-yellow-400 text-slate-950 shadow-[0_0_12px_rgba(250,204,21,0.65)]">
+                          <Bot className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0 leading-tight">
+                          <p className="text-[11px] font-extrabold text-yellow-300 truncate">
+                            {activeChoiceDialog.agentTitle}
+                          </p>
+                          <p className="text-[9.5px] font-medium text-slate-300 truncate">
+                            {activeChoiceDialog.windowTitle}
+                          </p>
+                        </div>
+                      </div>
 
-                <div className="relative z-10 -mt-3 rounded-t-2xl border-t border-slate-200/80 bg-white p-5 space-y-4 shadow-[0_-10px_24px_rgba(15,23,42,0.16)]">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
-                    <Bot className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[11.5px] font-semibold text-blue-700 truncate">
-                      {activeChoiceDialog.agentTitle}
-                    </p>
-                    <p className="text-xs font-medium text-slate-500 truncate">
-                      النافذة المستهدفة: {activeChoiceDialog.windowTitle}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void speakQuietly(activeChoiceDialog.question)}
-                    aria-label="سماع سؤال الوكيل"
-                    className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition-colors"
-                  >
-                    <Volume2 className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closeChoiceDialog}
-                    aria-label="إغلاق نافذة الاختيار"
-                    className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition-colors"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
-                <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 leading-relaxed">
-                  {activeChoiceDialog.question}
-                </h3>
-                <p className="text-xs leading-relaxed text-slate-600">{activeChoiceDialog.detailText}</p>
-              </div>
-
-              {/* Primary Yes / No Buttons */}
-              {activeChoiceDialog.awaitingYesNo && (
-                <div className="grid grid-cols-2 gap-2.5">
-                  {activeChoiceDialog.options
-                    .filter((o) => o.kind === 'yes' || o.kind === 'no')
-                    .map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          if (opt.kind === 'no' || opt.actionType === 'cancel') {
-                            void runChoiceOption(opt, activeChoiceDialog);
-                            return;
-                          }
-                          if (!busyAction) {
-                            void runChoiceOption(opt, activeChoiceDialog);
-                          }
-                        }}
-                        className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-[13px] font-bold leading-normal whitespace-nowrap transition-colors ${
-                          opt.kind === 'yes'
-                            ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
-                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
-                        }`}
-                      >
-                        {busyAction && opt.kind === 'yes' ? (
-                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                        ) : opt.kind === 'yes' ? (
-                          <CheckCircle2 className="h-4 w-4 shrink-0" />
-                        ) : (
-                          <X className="h-4 w-4 shrink-0" />
-                        )}
-                        <span className="truncate">{opt.label}</span>
-                      </button>
-                    ))}
-                </div>
-              )}
-
-              {/* Dynamic Contextual Choices Created by the AI */}
-              {activeChoiceDialog.options.some((o) => o.kind === 'choice') && (
-                <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                  <p className="text-[11px] font-semibold text-slate-500">
-                    خيارات سريعة مقترحة من الذكاء الاصطناعي:
-                  </p>
-                  <div className="space-y-1.5">
-                    {activeChoiceDialog.options
-                      .filter((o) => o.kind === 'choice')
-                      .map((opt, idx) => (
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
-                          key={opt.id}
                           type="button"
-                          onClick={() => {
-                            if (!busyAction) {
-                              void runChoiceOption(opt, activeChoiceDialog);
-                            }
-                          }}
-                          className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-right text-xs font-semibold text-slate-800 hover:border-blue-300 hover:bg-blue-50/60 transition-colors"
+                          data-plain-btn="true"
+                          onClick={() => void speakQuietly(activeChoiceDialog.question)}
+                          aria-label="سماع سؤال الوكيل"
+                          className="flex h-7 w-7 items-center justify-center rounded-xl border border-white/20 bg-slate-950/70 text-yellow-200 hover:bg-white/20 transition-colors"
                         >
-                          <span className="truncate">{opt.label}</span>
-                          <span className="font-mono text-[11px] text-slate-400 shrink-0">#{idx + 1}</span>
+                          <Volume2 className="h-3.5 w-3.5" />
                         </button>
-                      ))}
-                  </div>
-                </div>
-              )}
+                        <button
+                          type="button"
+                          data-plain-btn="true"
+                          onClick={closeChoiceDialog}
+                          aria-label="إغلاق نافذة الاختيار"
+                          className="flex h-7 w-7 items-center justify-center rounded-xl border border-white/20 bg-slate-950/70 text-slate-200 hover:bg-rose-500/80 hover:text-white transition-colors"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
 
-              {/* Voice Answer Bar ("قل نعم أو لا") */}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => (micOn ? stopMic() : startMic())}
-                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    micOn
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {micOn ? <Mic className="h-3.5 w-3.5 animate-pulse" /> : <Mic className="h-3.5 w-3.5" />}
-                  <span>{micOn ? 'يستمع الآن: قل "نعم" أو "لا"' : 'أجب بصوتك ("نعم" / "لا")'}</span>
-                </button>
+                    {/* Floating Translucent Bottom Overlay Preserving Face/Upper Viewing Area */}
+                    <div className="pointer-events-auto mt-auto bg-gradient-to-t from-slate-950 via-slate-950/88 to-transparent pt-5 px-2.5 pb-2.5">
+                      <div className="rounded-2xl border border-yellow-300/45 bg-slate-950/78 backdrop-blur-xl p-3 space-y-2.5 shadow-[0_-10px_28px_rgba(2,6,23,0.75)] max-h-[245px] overflow-y-auto no-scrollbar">
+                        <div className="space-y-1">
+                          <h3 className="font-display text-xs sm:text-[13.5px] font-extrabold text-yellow-200 leading-snug">
+                            {activeChoiceDialog.question}
+                          </h3>
+                          <p className="text-[11px] leading-relaxed text-slate-200 line-clamp-2">
+                            {activeChoiceDialog.detailText}
+                          </p>
+                        </div>
 
-                {interimText && (
-                  <span className="text-[11px] font-medium text-blue-700 truncate max-w-[140px]">
-                    {interimText}
-                  </span>
-                )}
-              </div>
-                </div>
-              </div>
+                        {/* Primary Yes / No Buttons */}
+                        {activeChoiceDialog.awaitingYesNo && (
+                          <div className="grid grid-cols-2 gap-2">
+                            {activeChoiceDialog.options
+                              .filter((o) => o.kind === 'yes' || o.kind === 'no')
+                              .map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  data-plain-btn="true"
+                                  onClick={() => {
+                                    if (opt.kind === 'no' || opt.actionType === 'cancel') {
+                                      void runChoiceOption(opt, activeChoiceDialog);
+                                      return;
+                                    }
+                                    if (!busyAction) {
+                                      void runChoiceOption(opt, activeChoiceDialog);
+                                    }
+                                  }}
+                                  className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold leading-normal whitespace-nowrap transition-all active:scale-95 ${
+                                    opt.kind === 'yes'
+                                      ? 'bg-gradient-to-b from-yellow-300 to-amber-500 text-slate-950 shadow-[0_0_16px_rgba(250,204,21,0.55)] hover:brightness-105'
+                                      : 'border border-white/25 bg-white/10 text-white hover:bg-rose-600/80 hover:border-rose-400'
+                                  }`}
+                                >
+                                  {busyAction && opt.kind === 'yes' ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                                  ) : opt.kind === 'yes' ? (
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                  ) : (
+                                    <X className="h-3.5 w-3.5 shrink-0" />
+                                  )}
+                                  <span className="truncate">{opt.label}</span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
+
+                        {/* Dynamic Contextual Choices Created by the AI */}
+                        {activeChoiceDialog.options.some((o) => o.kind === 'choice') && (
+                          <div className="space-y-1.5 pt-1 border-t border-white/15">
+                            <p className="text-[10px] font-bold text-yellow-200/90">
+                              خيارات مقترحة من الذكاء الاصطناعي:
+                            </p>
+                            <div className="space-y-1">
+                              {activeChoiceDialog.options
+                                .filter((o) => o.kind === 'choice')
+                                .map((opt, idx) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    data-plain-btn="true"
+                                    onClick={() => {
+                                      if (!busyAction) {
+                                        void runChoiceOption(opt, activeChoiceDialog);
+                                      }
+                                    }}
+                                    className="w-full min-h-[34px] flex items-center justify-between gap-2 rounded-xl border border-yellow-300/30 bg-white/10 px-3 py-1.5 text-right text-[11px] font-semibold text-white hover:border-yellow-300 hover:bg-yellow-400/20 transition-colors"
+                                  >
+                                    <span className="truncate">{opt.label}</span>
+                                    <span className="font-mono text-[10px] text-yellow-300 shrink-0">#{idx + 1}</span>
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Voice Answer Bar ("قل نعم أو لا") */}
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/15">
+                          <button
+                            type="button"
+                            data-plain-btn="true"
+                            onClick={() => (micOn ? stopMic() : startMic())}
+                            className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                              micOn
+                                ? 'bg-emerald-500 text-white shadow-[0_0_12px_rgba(16,185,129,0.6)]'
+                                : 'border border-white/20 bg-white/10 text-yellow-200 hover:bg-white/20'
+                            }`}
+                          >
+                            {micOn ? <Mic className="h-3.5 w-3.5 animate-pulse" /> : <Mic className="h-3.5 w-3.5" />}
+                            <span>{micOn ? 'يستمع: قل "نعم" أو "لا"' : 'أجب بصوتك ("نعم" / "لا")'}</span>
+                          </button>
+
+                          {interimText && (
+                            <span className="text-[11px] font-bold text-yellow-300 truncate max-w-[130px]">
+                              {interimText}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                }
+              />
             </div>
           </div>,
           document.body

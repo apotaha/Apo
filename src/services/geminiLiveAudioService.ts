@@ -8,11 +8,19 @@ export interface LiveVoiceCallbacks {
   onAudioLevel?: (level: number) => void;
 }
 
+export type SpeechChannelPriority = 'popup' | 'foreground' | 'background';
+
+export interface SpeakVoiceOptions {
+  priority?: SpeechChannelPriority;
+  dedupeWindowMs?: number;
+}
+
 export interface SpeakVoiceResult {
   ok: boolean;
   engine?: 'elevenlabs' | 'gemini_tts' | 'browser_speech';
   keySlotUsed?: number | null;
   poolStatus?: ElevenLabsPoolStatus;
+  suppressedByPopup?: boolean;
   error?: string;
 }
 
@@ -53,7 +61,52 @@ let agentSpeakingFlag = false;
 let agentSpeechEndedAtMs = 0;
 let lastSpokenTextNormalized = '';
 let lastSpokenAtMs = 0;
+let lastInitiatedTextNormalized = '';
+let lastInitiatedAtMs = 0;
+let activeSpeechChannel: SpeechChannelPriority = 'background';
+let popupSpeechActiveUntilMs = 0;
+let activeSpokenRawText = '';
+let activeSpokenCharProgress = 0;
+let activeSpeechPlaybackStartedAtMs = 0;
 const speakingListeners = new Set<(speaking: boolean) => void>();
+const speechInterruptListeners = new Set<(info: { runId: number; reason: string }) => void>();
+
+export function getRemainingSpokenText(): string {
+  const full = activeSpokenRawText.trim();
+  if (!full) return '';
+  let charIdx = activeSpokenCharProgress;
+  if (activeTtsAudio && activeTtsAudio.duration > 0 && Number.isFinite(activeTtsAudio.duration)) {
+    const ratio = Math.max(0, Math.min(1, activeTtsAudio.currentTime / activeTtsAudio.duration));
+    charIdx = Math.max(charIdx, Math.floor(ratio * full.length));
+  } else if (activeSpeechPlaybackStartedAtMs > 0) {
+    const estimated = Math.floor((Date.now() - activeSpeechPlaybackStartedAtMs) / 80);
+    charIdx = Math.max(charIdx, estimated);
+  }
+  if (charIdx <= 0) return full;
+  if (charIdx >= full.length - 12) return '';
+  const sliceStart = full.lastIndexOf(' ', Math.max(0, charIdx - 4));
+  const tail = full.slice(sliceStart > 0 ? sliceStart + 1 : charIdx).trim();
+  return tail.length >= 10 ? tail : '';
+}
+
+export function subscribeSpeechInterrupt(
+  listener: (info: { runId: number; reason: string }) => void
+): () => void {
+  speechInterruptListeners.add(listener);
+  return () => {
+    speechInterruptListeners.delete(listener);
+  };
+}
+
+function notifySpeechInterrupt(runId: number, reason: string): void {
+  for (const listener of speechInterruptListeners) {
+    try {
+      listener({ runId, reason });
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
 
 function setAgentSpeakingState(next: boolean): void {
   if (agentSpeakingFlag === next) return;
@@ -101,17 +154,23 @@ export function isAgentCurrentlySpeaking(): boolean {
   if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
     return true;
   }
-  // Enforce a 900ms acoustic room-echo tail cooldown after audio finishes
-  return Date.now() - agentSpeechEndedAtMs < 900;
+  // Short acoustic room-echo tail cooldown; transcript self-echo filter covers 4500ms
+  return Date.now() - agentSpeechEndedAtMs < 250;
 }
 
 export function isLikelySelfEchoTranscript(transcript: string): boolean {
-  if (isAgentCurrentlySpeaking()) return true;
   const cleanIncoming = normalizeArabicForEchoCompare(transcript);
   if (!cleanIncoming) return false;
-  if (!lastSpokenTextNormalized || Date.now() - lastSpokenAtMs > 7000) return false;
+  const speakingNow = isAgentCurrentlySpeaking();
+  if (!lastSpokenTextNormalized || (!speakingNow && Date.now() - lastSpokenAtMs > 7000)) {
+    return false;
+  }
 
-  if (cleanIncoming.length >= 6 && lastSpokenTextNormalized.includes(cleanIncoming)) {
+  if (
+    cleanIncoming.length >= 4 &&
+    lastSpokenTextNormalized.includes(cleanIncoming) &&
+    (speakingNow || Date.now() - agentSpeechEndedAtMs < 4500)
+  ) {
     return true;
   }
 
@@ -123,7 +182,19 @@ export function isLikelySelfEchoTranscript(transcript: string): boolean {
     if (spokenSet.has(w)) overlap += 1;
   }
   const ratio = overlap / incomingWords.length;
-  return incomingWords.length >= 3 && ratio >= 0.72 && Date.now() - agentSpeechEndedAtMs < 4500;
+  if (speakingNow) {
+    if (incomingWords.every((w) => spokenSet.has(w))) {
+      return true;
+    }
+    return ratio >= 0.6;
+  }
+  if (Date.now() - agentSpeechEndedAtMs < 4500) {
+    if (incomingWords.length >= 1 && incomingWords.every((w) => spokenSet.has(w))) {
+      return true;
+    }
+    return incomingWords.length >= 2 && ratio >= 0.68;
+  }
+  return false;
 }
 
 function pickBestArabicVoice(
@@ -169,13 +240,17 @@ async function runBrowserArabicVoice(
     return false;
   }
 
-  setAgentSpeakingState(true);
   lastSpokenTextNormalized = normalizeArabicForEchoCompare(text);
   lastSpokenAtMs = Date.now();
+  activeSpokenRawText = text.trim();
+  activeSpokenCharProgress = 0;
+  activeSpeechPlaybackStartedAtMs = Date.now();
 
   try {
     const synth = window.speechSynthesis;
-    synth.cancel();
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+    }
 
     let voices = synth.getVoices();
     if (voices.length === 0) {
@@ -223,11 +298,30 @@ async function runBrowserArabicVoice(
 
     await new Promise<void>((resolve) => {
       const safetyTimer = setTimeout(() => resolve(), 18000);
+      const startWatchTimer = setTimeout(() => {
+        if (!synth.speaking && !synth.pending) {
+          clearTimeout(safetyTimer);
+          resolve();
+        }
+      }, 1200);
+      utterance.onstart = () => {
+        if (activeSpeechRunId === runId) {
+          activeSpeechPlaybackStartedAtMs = Date.now();
+          setAgentSpeakingState(true);
+        }
+      };
+      utterance.onboundary = (ev: SpeechSynthesisEvent) => {
+        if (activeSpeechRunId === runId && typeof ev.charIndex === 'number') {
+          activeSpokenCharProgress = Math.max(activeSpokenCharProgress, ev.charIndex);
+        }
+      };
       utterance.onend = () => {
+        clearTimeout(startWatchTimer);
         clearTimeout(safetyTimer);
         resolve();
       };
       utterance.onerror = () => {
+        clearTimeout(startWatchTimer);
         clearTimeout(safetyTimer);
         resolve();
       };
@@ -240,31 +334,79 @@ async function runBrowserArabicVoice(
     if (activeSpeechRunId === runId) {
       setAgentSpeakingState(false);
       agentSpeechEndedAtMs = Date.now();
+      activeSpokenRawText = '';
+      activeSpokenCharProgress = 0;
+      activeSpeechPlaybackStartedAtMs = 0;
     }
   }
 }
 
 export async function speakViaBrowserArabicVoice(
   text: string,
-  persona: VoicePersonaId = 'egyptian_female'
+  persona: VoicePersonaId = 'egyptian_female',
+  options?: SpeakVoiceOptions
 ): Promise<boolean> {
+  const priority = options?.priority ?? 'foreground';
+  if (
+    priority === 'background' &&
+    ((agentSpeakingFlag && activeSpeechChannel === 'popup') ||
+      Date.now() < popupSpeechActiveUntilMs)
+  ) {
+    return false;
+  }
+  stopAgentTtsPlayback(priority === 'popup' ? 'popup_override' : 'new_speech');
+  activeSpeechChannel = priority;
   activeSpeechRunId += 1;
   return runBrowserArabicVoice(text, persona, activeSpeechRunId);
 }
 
 export async function speakEgyptianVoice(
   text: string,
-  persona: VoicePersonaId = 'egyptian_female'
+  persona: VoicePersonaId = 'egyptian_female',
+  options?: SpeakVoiceOptions
 ): Promise<SpeakVoiceResult> {
   if (!text.trim() || typeof window === 'undefined') {
     return { ok: false, error: 'النص فارغ.' };
   }
-  stopAgentTtsPlayback();
+
+  const priority = options?.priority ?? 'foreground';
+  const dedupeWindowMs = options?.dedupeWindowMs ?? 2400;
+  const normalized = normalizeArabicForEchoCompare(text);
+  const now = Date.now();
+
+  // Never allow lower-priority background narration to talk over or immediately behind an active popup speaker
+  if (
+    priority === 'background' &&
+    ((agentSpeakingFlag && activeSpeechChannel === 'popup') ||
+      now < popupSpeechActiveUntilMs)
+  ) {
+    return { ok: false, suppressedByPopup: true };
+  }
+
+  // Deduplicate identical utterances triggered within the same turn across overlapping hooks
+  if (
+    normalized &&
+    normalized === lastInitiatedTextNormalized &&
+    now - lastInitiatedAtMs < dedupeWindowMs &&
+    (agentSpeakingFlag || now - agentSpeechEndedAtMs < dedupeWindowMs)
+  ) {
+    return { ok: false, suppressedByPopup: true };
+  }
+
+  stopAgentTtsPlayback(priority === 'popup' ? 'popup_override' : 'new_speech');
+  activeSpeechChannel = priority;
+  if (priority === 'popup') {
+    popupSpeechActiveUntilMs = now + 9000;
+  }
   activeSpeechRunId += 1;
   const runId = activeSpeechRunId;
-  setAgentSpeakingState(true);
-  lastSpokenTextNormalized = normalizeArabicForEchoCompare(text);
-  lastSpokenAtMs = Date.now();
+  lastInitiatedTextNormalized = normalized;
+  lastInitiatedAtMs = now;
+  lastSpokenTextNormalized = normalized;
+  lastSpokenAtMs = now;
+  activeSpokenRawText = text.trim();
+  activeSpokenCharProgress = 0;
+  activeSpeechPlaybackStartedAtMs = now;
 
   let poolStatus: ElevenLabsPoolStatus | undefined;
 
@@ -290,7 +432,7 @@ export async function speakEgyptianVoice(
     poolStatus = data.poolStatus;
 
     if (activeSpeechRunId !== runId) {
-      return { ok: false, poolStatus };
+      return { ok: false, poolStatus, suppressedByPopup: true };
     }
 
     if (res.ok && data.ok && data.audioBase64) {
@@ -299,7 +441,6 @@ export async function speakEgyptianVoice(
         const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
         activeTtsAudio = audio;
 
-        // Wait for ACTUAL audio playback completion so mic stays paused while agent speaks!
         await new Promise<void>((resolve, reject) => {
           let settled = false;
           const finish = () => {
@@ -309,6 +450,12 @@ export async function speakEgyptianVoice(
             resolve();
           };
           activeAudioFinishResolver = finish;
+          audio.onplaying = () => {
+            if (activeSpeechRunId === runId) {
+              activeSpeechPlaybackStartedAtMs = Date.now();
+              setAgentSpeakingState(true);
+            }
+          };
           audio.onended = finish;
           audio.onerror = () => {
             if (!settled) {
@@ -317,18 +464,31 @@ export async function speakEgyptianVoice(
               reject(new Error('audio_element_error'));
             }
           };
-          void audio.play().catch((err) => {
-            if (!settled) {
-              settled = true;
-              activeAudioFinishResolver = null;
-              reject(err);
-            }
-          });
+          void audio.play()
+            .then(() => {
+              if (activeSpeechRunId === runId && !settled) {
+                activeSpeechPlaybackStartedAtMs = Date.now();
+                setAgentSpeakingState(true);
+              }
+            })
+            .catch((err) => {
+              if (!settled) {
+                settled = true;
+                activeAudioFinishResolver = null;
+                reject(err);
+              }
+            });
         });
 
         if (activeSpeechRunId === runId) {
           setAgentSpeakingState(false);
           agentSpeechEndedAtMs = Date.now();
+          activeSpokenRawText = '';
+          activeSpokenCharProgress = 0;
+          activeSpeechPlaybackStartedAtMs = 0;
+          if (priority === 'popup') {
+            popupSpeechActiveUntilMs = Date.now() + 1400;
+          }
         }
         return {
           ok: true,
@@ -337,6 +497,7 @@ export async function speakEgyptianVoice(
           poolStatus,
         };
       } catch {
+        setAgentSpeakingState(false);
         // Fall back cleanly to browser speech below
       }
     }
@@ -345,11 +506,14 @@ export async function speakEgyptianVoice(
   }
 
   if (activeSpeechRunId !== runId) {
-    return { ok: false, poolStatus };
+    return { ok: false, poolStatus, suppressedByPopup: true };
   }
 
   // Tier 3 guaranteed voice playback even when ElevenLabs credits are zero and server TTS is unavailable
   const browserSpoke = await runBrowserArabicVoice(text, persona, runId);
+  if (activeSpeechRunId === runId && priority === 'popup') {
+    popupSpeechActiveUntilMs = Date.now() + 1400;
+  }
   return {
     ok: browserSpoke,
     engine: 'browser_speech',
@@ -362,14 +526,16 @@ export async function speakEgyptianVoice(
 export async function speakAgentTextViaGeminiTts(
   text: string,
   enabled: boolean,
-  persona: VoicePersonaId = 'egyptian_female'
+  persona: VoicePersonaId = 'egyptian_female',
+  options?: SpeakVoiceOptions
 ): Promise<SpeakVoiceResult> {
   if (!enabled) return { ok: false };
-  return speakEgyptianVoice(text, persona);
+  return speakEgyptianVoice(text, persona, options);
 }
 
-export function stopAgentTtsPlayback(): void {
+export function stopAgentTtsPlayback(reason = 'manual_stop'): void {
   activeSpeechRunId += 1;
+  const currentRunId = activeSpeechRunId;
   if (activeTtsAudio) {
     activeTtsAudio.pause();
     activeTtsAudio = null;
@@ -387,6 +553,10 @@ export function stopAgentTtsPlayback(): void {
   }
   setAgentSpeakingState(false);
   agentSpeechEndedAtMs = Date.now();
+  if (reason !== 'popup_override') {
+    popupSpeechActiveUntilMs = 0;
+  }
+  notifySpeechInterrupt(currentRunId, reason);
 }
 
 export async function fetchElevenLabsPoolStatus(): Promise<ElevenLabsPoolStatus | null> {
@@ -472,6 +642,8 @@ export class GeminiLiveSessionController {
     if (this.outputCtx) {
       this.nextStartTime = this.outputCtx.currentTime;
     }
+    setAgentSpeakingState(false);
+    agentSpeechEndedAtMs = Date.now();
   }
 
   private schedulePcmPlayback(base64Audio: string) {
@@ -480,6 +652,7 @@ export class GeminiLiveSessionController {
     if (floats.length === 0) return;
 
     this.lastOutputChunkMs = Date.now();
+    setAgentSpeakingState(true);
     const audioBuffer = this.outputCtx.createBuffer(1, floats.length, 24000);
     audioBuffer.getChannelData(0).set(floats);
 
@@ -495,6 +668,10 @@ export class GeminiLiveSessionController {
     source.onended = () => {
       this.activeSources = this.activeSources.filter((s) => s !== source);
       this.lastOutputChunkMs = Date.now();
+      if (this.activeSources.length === 0) {
+        setAgentSpeakingState(false);
+        agentSpeechEndedAtMs = Date.now();
+      }
     };
   }
 

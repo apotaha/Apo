@@ -15,29 +15,44 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.alameed.agentworkspace.memory.MEMORY_BYTES_PER_GB
+import com.alameed.agentworkspace.memory.MEMORY_MAX_QUOTA_GB
+import com.alameed.agentworkspace.memory.MEMORY_MIN_QUOTA_GB
+import com.alameed.agentworkspace.memory.PersistedConversationRecord
+import com.alameed.agentworkspace.memory.PersistentConversationMemoryStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,19 +80,22 @@ fun WorkspaceAndAgentsTab(
         }
     }
 
+    val memoryState by viewModel.memoryVaultState.collectAsState()
+
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FilterChip(
                 selected = subTab == 0,
                 onClick = { subTab = 0 },
                 label = { Text("محادثة الوكلاء (${state.chatMessages.size})") },
-                modifier = Modifier.weight(1f),
             )
             FilterChip(
                 selected = subTab == 1,
@@ -86,8 +104,20 @@ fun WorkspaceAndAgentsTab(
                     viewModel.refreshWorkspaceOverviewOnly()
                 },
                 label = { Text("لوحة الوكلاء والمهام") },
-                modifier = Modifier.weight(1f),
             )
+            FilterChip(
+                selected = subTab == 2,
+                onClick = {
+                    subTab = 2
+                    viewModel.refreshPersistentMemoryVault()
+                },
+                label = { Text("ذاكرة المساعد (${memoryState.entryCount})") },
+            )
+        }
+
+        if (subTab == 2) {
+            PersistentMemoryVaultSubTab(viewModel = viewModel)
+            return
         }
 
         if (state.activeSession == null) {
@@ -706,4 +736,322 @@ fun ServerLogsAndSecurityReportSection(
             }
         }
     }
+}
+
+@Composable
+private fun PersistentMemoryVaultSubTab(viewModel: MainViewModel) {
+    val memoryState by viewModel.memoryVaultState.collectAsState()
+    var sliderGb by remember(memoryState.quotaGb) { mutableFloatStateOf(memoryState.quotaGb) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showWipeConfirmDialog by remember { mutableStateOf(false) }
+    val formatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+
+    if (showWipeConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showWipeConfirmDialog = false },
+            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MadarColors.DangerRed) },
+            title = { Text("تأكيد مسح ذاكرة المساعد بالكامل") },
+            text = {
+                Text(
+                    "سيتم مسح جميع سجلات المحادثات والأوامر الصوتية المحفوظة محلياً (${memoryState.entryCount} سجل) بشكل نهائي ولا يمكن استرجاعها. لا يتم المسح أبداً دون تأكيدك اليدوي.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showWipeConfirmDialog = false
+                        viewModel.wipeAllPersistentMemoryConfirmedByUser()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MadarColors.DangerRed),
+                ) {
+                    Text("نعم، امسح الذاكرة نهائياً")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showWipeConfirmDialog = false }) {
+                    Text("إلغاء")
+                }
+            },
+        )
+    }
+
+    val filteredEntries = remember(memoryState.recentEntries, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            memoryState.recentEntries
+        } else {
+            memoryState.recentEntries.filter {
+                it.content.contains(q, ignoreCase = true) ||
+                    it.source.contains(q, ignoreCase = true) ||
+                    it.topicTag.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    val usageRatio = if (memoryState.quotaBytes > 0L) {
+        (memoryState.usedBytes.toFloat() / memoryState.quotaBytes.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, MadarColors.BorderLight),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Default.Memory, contentDescription = null, tint = MadarColors.PrimaryBlue)
+                            Text("ذاكرة المحادثات الدائمة المشفرة (1 – 3 GB)", style = MaterialTheme.typography.titleMedium)
+                        }
+                        IconButton(onClick = { viewModel.refreshPersistentMemoryVault() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "تحديث الذاكرة")
+                        }
+                    }
+
+                    Text(
+                        text = "تُحفظ كل محادثاتك وأوامرك الصوتية داخل مخزن مشفّر بـ Android Keystore AES-256-GCM ولا تُحذف تلقائياً بين الجلسات.",
+                        fontSize = 12.sp,
+                        color = MadarColors.TextMuted,
+                    )
+
+                    LinearProgressIndicator(
+                        progress = { usageRatio },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = if (usageRatio > 0.85f) MadarColors.Amber else MadarColors.PrimaryBlue,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "المستخدم: ${formatStorageBytes(memoryState.usedBytes)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "الحد المحدد: ${PersistentConversationMemoryStore.formatGbLabel(memoryState.quotaGb)} GB (${memoryState.entryCount} سجل)",
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MadarColors.PrimaryBlue,
+                        )
+                    }
+
+                    Text(
+                        text = "المساحة المتاحة فعلياً على الجهاز (StatFs): ${formatStorageBytes(memoryState.deviceAvailableBytes)} · السقف الفعلي الآمن: ${formatStorageBytes(memoryState.effectiveCapBytes)}",
+                        fontSize = 11.sp,
+                        color = if (memoryState.deviceAvailableBytes < MEMORY_BYTES_PER_GB) MadarColors.Amber else MadarColors.TextMuted,
+                    )
+
+                    memoryState.lastStatusArabic?.let { note ->
+                        Surface(
+                            color = Color(0xFFECFDF5),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                        ) {
+                            Text(
+                                text = note,
+                                fontSize = 11.sp,
+                                color = Color(0xFF065F46),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, MadarColors.BorderLight),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "تخصيص حجم الذاكرة الدائمة: ${PersistentConversationMemoryStore.formatGbLabel(sliderGb)} GB",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                    Slider(
+                        value = sliderGb,
+                        onValueChange = { sliderGb = it },
+                        onValueChangeFinished = { viewModel.setMemoryQuotaGb(sliderGb) },
+                        valueRange = MEMORY_MIN_QUOTA_GB..MEMORY_MAX_QUOTA_GB,
+                        steps = 19,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(1.0f, 2.0f, 3.0f).forEach { presetGb ->
+                            FilterChip(
+                                selected = kotlin.math.abs(memoryState.quotaGb - presetGb) < 0.08f,
+                                onClick = {
+                                    sliderGb = presetGb
+                                    viewModel.setMemoryQuotaGb(presetGb)
+                                },
+                                label = { Text("${presetGb.toInt()} GB") },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.trimOldestPersistentMemory(25) },
+                            enabled = memoryState.entryCount > 0,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("تفريغ أقدم 25%", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { showWipeConfirmDialog = true },
+                            enabled = memoryState.entryCount > 0,
+                            colors = ButtonDefaults.buttonColors(containerColor = MadarColors.DangerRed),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
+                            Text(" مسح الكل يدوياً", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text("ابحث في الذاكرة الدائمة...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (filteredEntries.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    border = BorderStroke(1.dp, MadarColors.BorderLight),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        text = if (memoryState.entryCount == 0) {
+                            "الذاكرة الدائمة فارغة حالياً. أي رسالة أو أمر صوتي ستحفظ تلقائياً هنا بأمان."
+                        } else {
+                            "لا توجد نتائج مطابقة للبحث في الذاكرة."
+                        },
+                        modifier = Modifier.padding(14.dp),
+                        fontSize = 12.sp,
+                        color = MadarColors.TextMuted,
+                    )
+                }
+            }
+        } else {
+            items(filteredEntries, key = { it.id }) { entry ->
+                MemoryVaultRecordCard(
+                    entry = entry,
+                    formattedTime = formatter.format(Date(entry.timestampMs)),
+                    onDelete = { viewModel.deleteMemoryEntry(entry.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryVaultRecordCard(
+    entry: PersistedConversationRecord,
+    formattedTime: String,
+    onDelete: () -> Unit,
+) {
+    val isUser = entry.role == "user"
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isUser) Color(0xFFEFF6FF) else Color.White,
+        ),
+        border = BorderStroke(1.dp, if (isUser) Color(0xFFBFDBFE) else MadarColors.BorderLight),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${if (isUser) "أنت" else "المساعد"} · ${entry.source} (${entry.topicTag})",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = MadarColors.PrimaryBlue,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = formattedTime,
+                    fontSize = 10.sp,
+                    color = MadarColors.TextMuted,
+                )
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "حذف السجل",
+                        tint = MadarColors.DangerRed,
+                    )
+                }
+            }
+            Text(
+                text = entry.content,
+                fontSize = 12.sp,
+                color = MadarColors.TextPrimary,
+            )
+        }
+    }
+}
+
+private fun formatStorageBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val gb = bytes.toDouble() / MEMORY_BYTES_PER_GB.toDouble()
+    if (gb >= 0.95) {
+        return String.format(Locale.US, "%.2f GB", gb)
+    }
+    val mb = bytes.toDouble() / (1024.0 * 1024.0)
+    if (mb >= 1.0) {
+        return String.format(Locale.US, "%.1f MB", mb)
+    }
+    val kb = bytes.toDouble() / 1024.0
+    return String.format(Locale.US, "%.1f KB", kb)
 }

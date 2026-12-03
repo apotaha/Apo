@@ -74,9 +74,38 @@ const SECTION_KEYWORDS: Array<{
     keywords: ['الوكلاء', 'العملاء', 'فريق الوكلاء', 'الايجنت'],
   },
   {
+    section: 'executed_commands',
+    label: 'صفحة الأوامر المنفّذة والمرتّبة',
+    keywords: [
+      'الأوامر المنفذة',
+      'صفحة الأوامر',
+      'الأوامر التي تم تنفيذها',
+      'عرض الأوامر',
+      'سجل الأوامر',
+      'الأوامر المرتبة',
+      'اوامر منفذة',
+      'تاريخ الأوامر',
+    ],
+  },
+  {
+    section: 'dev_os',
+    label: 'نظام المطور MADAR OS',
+    keywords: ['نظام المطور', 'مدار', 'madar os', 'ديف او اس', 'بيئة التطوير'],
+  },
+  {
+    section: 'telegram_studio',
+    label: 'مصنع بوتات وتطبيقات تيليجرام',
+    keywords: ['تيليجرام', 'تليجرام', 'بوتات تيليجرام', 'مصنع تيليجرام', 'بوت تيليجرام'],
+  },
+  {
     section: 'live_ops',
     label: 'العمليات الذكية وبوابات تيليجرام',
-    keywords: ['العمليات', 'العمليات الذكية', 'المهام الحية', 'الشورتس', 'الطرفية', 'الترمينال', 'الأوامر'],
+    keywords: ['العمليات', 'العمليات الذكية', 'المهام الحية', 'الشورتس', 'الطرفية', 'الترمينال', 'مهام الخلفية'],
+  },
+  {
+    section: 'terminal',
+    label: 'الطرفية الحية والأوامر التقنية',
+    keywords: ['شاشة الترمينال', 'نافذة الطرفية'],
   },
   {
     section: 'files',
@@ -91,7 +120,7 @@ const SECTION_KEYWORDS: Array<{
   {
     section: 'logs',
     label: 'سجل الأحداث',
-    keywords: ['السجل', 'الأحداث', 'سجل الأحداث', 'اللوجز'],
+    keywords: ['السجل', 'الأحداث', 'سجل الأحداث', 'اللوجز', 'سجل التنفيذ'],
   },
   {
     section: 'artifacts',
@@ -112,6 +141,16 @@ const SECTION_KEYWORDS: Array<{
     section: 'schedule',
     label: 'الجدولة والمواعيد',
     keywords: ['الجدولة', 'المواعيد', 'المهام المجدولة'],
+  },
+  {
+    section: 'api_keys',
+    label: 'مركز مفاتيح الذكاء والخزنة (API Keys)',
+    keywords: ['مركز المفاتيح', 'مفاتيح الذكاء', 'الخزنة', 'api keys', 'المفاتيح السرية'],
+  },
+  {
+    section: 'cloud_infra',
+    label: 'السحابة و Cloudflare و OpenClaw',
+    keywords: ['السحابة', 'كلاودفلير', 'cloudflare', 'البنية السحابية', 'سحابة كلاودفلير'],
   },
   {
     section: 'github_openclaw',
@@ -146,7 +185,7 @@ export function detectVoiceNavigationIntent(transcript: string): {
     if (matchedKw) {
       // Avoid hijacking a search query like "ابحث عن الوكلاء"
       const isExplicitSearch = /^(ابحث|دور|فتش|هاتلي بحث)/.test(clean);
-      if (!isExplicitSearch && (hasNavVerb || clean.length <= matchedKw.length + 8)) {
+      if (!isExplicitSearch && (hasNavVerb || clean.length <= matchedKw.length + 12)) {
         return {
           type: 'section',
           section: item.section,

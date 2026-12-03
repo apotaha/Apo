@@ -1,16 +1,23 @@
 package com.alameed.agentworkspace.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -19,6 +26,9 @@ import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
@@ -43,6 +53,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,18 +66,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.alameed.agentworkspace.approval.ApprovalTicket
 import com.alameed.agentworkspace.control.killswitch.KillSwitchState
+import com.alameed.agentworkspace.control.overlay.FloatingOverlayState
+import com.alameed.agentworkspace.control.overlay.YellowBlueOutlinedSpeechView
 import com.alameed.agentworkspace.control.pipeline.CommandDispatcherUiState
+import com.alameed.agentworkspace.control.voice.VoiceCommandUiState
+import com.alameed.agentworkspace.control.voice.VoiceMicStatus
 import com.alameed.agentworkspace.data.AuditDecisionEntry
 import com.alameed.agentworkspace.network.LiveSocketState
 import com.alameed.agentworkspace.network.LiveSocketUiState
 import com.alameed.agentworkspace.permissions.PermissionInspectionResult
+import com.alameed.agentworkspace.permissions.PermissionTarget
+import com.alameed.agentworkspace.permissions.RealPermissionStatus
 import com.alameed.agentworkspace.permissions.SystemSettingsNavigator
 import com.alameed.agentworkspace.session.ConnectionHealthStatus
 import java.text.SimpleDateFormat
@@ -100,6 +121,15 @@ fun MadarRootScreen(viewModel: MainViewModel) {
         activeRuntimePermissionConstant?.let { viewModel.markRuntimePermissionAsked(it) }
         activeRuntimePermissionConstant = null
         viewModel.refreshPermissions()
+        viewModel.tryAutoStartAssistantFeatures()
+    }
+
+    val startupPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        results.keys.forEach { viewModel.markRuntimePermissionAsked(it) }
+        viewModel.refreshPermissions()
+        viewModel.tryAutoStartAssistantFeatures()
     }
 
     val safTreeLauncher = rememberLauncherForActivityResult(
@@ -107,6 +137,33 @@ fun MadarRootScreen(viewModel: MainViewModel) {
     ) { uri ->
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         viewModel.onSafTreePicked(uri, flags)
+    }
+
+    // Request official Android runtime permissions on launch and start always-on mic + floating overlay when ready
+    LaunchedEffect(Unit) {
+        val needed = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }.filter { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (needed.isNotEmpty()) {
+            startupPermissionsLauncher.launch(needed.toTypedArray())
+        } else {
+            viewModel.tryAutoStartAssistantFeatures()
+        }
     }
 
     // Re-inspect real OS permissions automatically whenever user returns from Android Settings
@@ -128,7 +185,18 @@ fun MadarRootScreen(viewModel: MainViewModel) {
         )
     }
 
-    Scaffold(
+    var inAppSpeechX by remember { mutableIntStateOf(40) }
+    var inAppSpeechY by remember { mutableIntStateOf(460) }
+    var inAppSpeechDismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(voiceState.partialTranscript, voiceState.lastTranscript) {
+        if (voiceState.partialTranscript.isNotBlank() || voiceState.lastTranscript.isNotBlank()) {
+            inAppSpeechDismissed = false
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
         containerColor = MadarColors.SurfaceBg,
         topBar = {
             TopAppBar(
@@ -210,6 +278,42 @@ fun MadarRootScreen(viewModel: MainViewModel) {
                 onResetByUser = viewModel::resetKillSwitchManually,
             )
 
+            NeonAlwaysOnVoiceAndOverlayBar(
+                voiceState = voiceState,
+                overlayState = overlayState,
+                lastStatusArabic = dispatcherState.lastStatusArabic,
+                onToggleMute = viewModel::toggleVoiceMute,
+                onOpenOrToggleOverlay = {
+                    val overlayPerm = state.permissions.firstOrNull {
+                        it.target == PermissionTarget.OVERLAY_PERMISSION
+                    }
+                    if (overlayPerm?.status != RealPermissionStatus.GRANTED) {
+                        val intent = SystemSettingsNavigator.buildSettingsIntent(
+                            context,
+                            PermissionTarget.OVERLAY_PERMISSION,
+                        )
+                        if (intent != null) context.startActivity(intent)
+                    } else if (!overlayState.isServiceRunning) {
+                        viewModel.startFloatingAssistantOverlay()
+                    } else {
+                        viewModel.toggleFloatingAssistantVisibility()
+                    }
+                },
+            )
+
+            CriticalPermissionsQuickStrip(
+                permissions = state.permissions,
+                onEnableTarget = { item ->
+                    if (item.target.isManualSystemSetting) {
+                        val intent = SystemSettingsNavigator.buildSettingsIntent(context, item.target)
+                        if (intent != null) context.startActivity(intent)
+                    } else {
+                        activeRuntimePermissionConstant = item.androidConstant
+                        runtimePermissionLauncher.launch(item.androidConstant)
+                    }
+                },
+            )
+
             Column(modifier = Modifier.weight(1f)) {
                 when (selectedTab) {
                     0 -> PairingAndSessionTab(
@@ -285,6 +389,32 @@ fun MadarRootScreen(viewModel: MainViewModel) {
             }
         }
     }
+
+        // Top-layer borderless in-app speech fallback when system overlay is not active yet
+        val inAppSpoken = (voiceState.partialTranscript.ifBlank { voiceState.lastTranscript }).trim()
+        if (!overlayState.isServiceRunning && !voiceState.isMuted && inAppSpoken.isNotBlank() && !inAppSpeechDismissed) {
+            AndroidView(
+                modifier = Modifier.offset { IntOffset(inAppSpeechX, inAppSpeechY) },
+                factory = { ctx ->
+                    YellowBlueOutlinedSpeechView(
+                        context = ctx,
+                        initialFontSizeSp = 20f,
+                        onMoveBy = { dx, dy ->
+                            val maxW = (ctx.resources.displayMetrics.widthPixels - 160).coerceAtLeast(0)
+                            val maxH = (ctx.resources.displayMetrics.heightPixels - 140).coerceAtLeast(0)
+                            inAppSpeechX = (inAppSpeechX + dx).coerceIn(0, maxW)
+                            inAppSpeechY = (inAppSpeechY + dy).coerceIn(0, maxH)
+                        },
+                        onFontSizeChanged = {},
+                        onDoubleTapDismiss = { inAppSpeechDismissed = true },
+                    )
+                },
+                update = { view ->
+                    view.captionText = inAppSpoken
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -338,6 +468,159 @@ private fun KillSwitchBanner(
                 ) {
                     Icon(Icons.Default.StopCircle, contentDescription = null)
                     Text(" STOP / KILL SWITCH", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeonAlwaysOnVoiceAndOverlayBar(
+    voiceState: VoiceCommandUiState,
+    overlayState: FloatingOverlayState,
+    lastStatusArabic: String?,
+    onToggleMute: () -> Unit,
+    onOpenOrToggleOverlay: () -> Unit,
+) {
+    val caption = when {
+        voiceState.partialTranscript.isNotBlank() -> "🎙️ ${voiceState.partialTranscript}"
+        voiceState.lastTranscript.isNotBlank() -> "✓ ${voiceState.lastTranscript}"
+        voiceState.isMuted -> "المايك مكتوم مؤقتاً — اضغط تشغيل للاستماع المستمر"
+        else -> lastStatusArabic ?: "المساعد يستمع باستمرار للأوامر الصوتية العربية..."
+    }
+    Surface(
+        color = Color(0xFF0B1120),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(2.dp, Color(0xFFFACC15)),
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (voiceState.isMuted) {
+                        "مدار · المايك مكتوم"
+                    } else if (voiceState.status == VoiceMicStatus.LISTENING) {
+                        "مدار · يستمع الآن"
+                    } else {
+                        "مدار · متصل وجاهز"
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFDE047),
+                )
+                Text(
+                    text = caption,
+                    fontSize = 11.5.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onToggleMute,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (voiceState.isMuted) Color(0xFFE11D48) else Color(0xFF059669),
+                ),
+            ) {
+                Icon(
+                    if (voiceState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = null,
+                )
+                Text(
+                    text = if (voiceState.isMuted) " تشغيل" else " كتم",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Button(
+                onClick = onOpenOrToggleOverlay,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFFACC15),
+                    contentColor = Color(0xFF0F172A),
+                ),
+            ) {
+                Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
+                Text(
+                    text = if (overlayState.isServiceRunning) " العائم" else " تعويم",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CriticalPermissionsQuickStrip(
+    permissions: List<PermissionInspectionResult>,
+    onEnableTarget: (PermissionInspectionResult) -> Unit,
+) {
+    val neededTargets = remember(permissions) {
+        val priority = listOf(
+            PermissionTarget.RUNTIME_MICROPHONE,
+            PermissionTarget.RUNTIME_CAMERA,
+            PermissionTarget.RUNTIME_POST_NOTIFICATIONS,
+            PermissionTarget.OVERLAY_PERMISSION,
+            PermissionTarget.ACCESSIBILITY_SERVICE,
+            PermissionTarget.NOTIFICATION_LISTENER,
+            PermissionTarget.BATTERY_OPTIMIZATION_EXEMPTION,
+            PermissionTarget.USAGE_ACCESS,
+        )
+        priority.mapNotNull { target ->
+            permissions.firstOrNull {
+                it.target == target &&
+                    it.status != RealPermissionStatus.GRANTED &&
+                    it.status != RealPermissionStatus.UNSUPPORTED
+            }
+        }
+    }
+
+    if (neededTargets.isEmpty()) return
+
+    Surface(
+        color = Color(0xFFFFFBEB),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Color(0xFFFDE047)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = "إكمال صلاحيات الأندرويد للتشغيل الكامل فوق التطبيقات:",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF92400E),
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(neededTargets, key = { it.target.name }) { item ->
+                    val shortLabel = when (item.target) {
+                        PermissionTarget.RUNTIME_MICROPHONE -> "تفعيل المايك"
+                        PermissionTarget.RUNTIME_CAMERA -> "تفعيل الكاميرا"
+                        PermissionTarget.RUNTIME_POST_NOTIFICATIONS -> "صلاحية الإشعارات"
+                        PermissionTarget.OVERLAY_PERMISSION -> "الظهور فوق التطبيقات"
+                        PermissionTarget.ACCESSIBILITY_SERVICE -> "إمكانية الوصول"
+                        PermissionTarget.NOTIFICATION_LISTENER -> "قراءة الإشعارات"
+                        PermissionTarget.BATTERY_OPTIMIZATION_EXEMPTION -> "استثناء البطارية"
+                        PermissionTarget.USAGE_ACCESS -> "بيانات الاستخدام"
+                        else -> item.titleArabic
+                    }
+                    OutlinedButton(
+                        onClick = { onEnableTarget(item) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(shortLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

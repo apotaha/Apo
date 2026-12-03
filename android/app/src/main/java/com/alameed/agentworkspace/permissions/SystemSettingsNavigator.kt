@@ -1,5 +1,6 @@
 package com.alameed.agentworkspace.permissions
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -7,11 +8,11 @@ import android.os.Build
 import android.provider.Settings
 
 /**
- * Builds official Android Settings Intents.
- * Only invoked by the UI AFTER explicit user confirmation.
+ * Builds official Android Settings Intents for granting system permissions.
  */
 object SystemSettingsNavigator {
 
+    @SuppressLint("BatteryLife")
     fun buildSettingsIntent(context: Context, target: PermissionTarget): Intent? {
         val packageUri = Uri.parse("package:${context.packageName}")
         return when (target) {
@@ -28,6 +29,9 @@ object SystemSettingsNavigator {
                 Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
                     data = packageUri
                 }
+
+            PermissionTarget.BATTERY_OPTIMIZATION_EXEMPTION ->
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
 
             PermissionTarget.RUNTIME_MICROPHONE,
             PermissionTarget.RUNTIME_CAMERA,

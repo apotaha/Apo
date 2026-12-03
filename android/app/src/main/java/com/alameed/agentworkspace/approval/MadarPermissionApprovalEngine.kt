@@ -347,8 +347,17 @@ class MadarPermissionApprovalEngine(
     ): List<PermissionTarget> {
         if (explicit.isNotEmpty()) return explicit
         return when (operationType) {
-            "accessibility_tap", "accessibility_type", "accessibility_scroll", "accessibility_read" ->
-                listOf(PermissionTarget.ACCESSIBILITY_SERVICE)
+            "accessibility_tap",
+            "accessibility_tap_xy",
+            "accessibility_type",
+            "accessibility_scroll",
+            "accessibility_scroll_back",
+            "accessibility_read",
+            "accessibility_back",
+            "accessibility_home",
+            "accessibility_recents",
+            "accessibility_notifications",
+            -> listOf(PermissionTarget.ACCESSIBILITY_SERVICE)
             "floating_assistant_show" -> listOf(PermissionTarget.OVERLAY_PERMISSION)
             "read_notifications" -> listOf(PermissionTarget.NOTIFICATION_LISTENER)
             "saf_list_files", "saf_read_file", "saf_write_file", "delete_file" ->
@@ -381,9 +390,15 @@ class MadarPermissionApprovalEngine(
             "uninstall_or_disable_app",
             "publish_deploy",
             "accessibility_tap",
+            "accessibility_tap_xy",
             "accessibility_type",
             "accessibility_scroll",
+            "accessibility_scroll_back",
             "accessibility_read",
+            "accessibility_back",
+            "accessibility_home",
+            "accessibility_recents",
+            "accessibility_notifications",
             "floating_assistant_show",
             "read_notifications",
             "voice_listen",

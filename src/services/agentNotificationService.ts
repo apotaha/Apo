@@ -1,23 +1,26 @@
 import type {
   AgentAlertNotification,
+  AgentDecisionChoice,
   AlertSoundPreset,
   VibrationPatternPreset,
 } from '../types/workspace';
 import { playAgentDistinctiveSound } from './agentAlertAudio';
 import { isNativePlatform } from './apiBaseUrl';
 import {
-  isValidAssistantVideoUrl,
   loadAssistantAvatarVideoConfig,
+  resolveAssistantVideoCandidates,
 } from './assistantAvatarVideos';
 import {
   isAgentVoiceActive,
   subscribeAgentSpeakingChange,
 } from './geminiLiveAudioService';
+import { subscribeAssistantLiveSnapshot } from './assistantLiveBridge';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 let activeWakeLock: { release: () => Promise<void> } | null = null;
 let activePipWindow: Window | null = null;
 let activePipSpeakUnsub: (() => void) | null = null;
+let activePipSpeechUnsub: (() => void) | null = null;
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -25,6 +28,7 @@ export interface FloatingPiPHandlers {
   onSendCommand?: (commandText: string) => void;
   onApprove?: (alert: AgentAlertNotification) => void;
   onReject?: (alert: AgentAlertNotification) => void;
+  onSelectChoice?: (alert: AgentAlertNotification, choice: AgentDecisionChoice) => void;
   onFocusMainApp?: () => void;
   onVibrate?: (preset: VibrationPatternPreset) => void;
   onSpeakPrompt?: (text: string) => void;
@@ -215,84 +219,151 @@ export const agentNotificationService = {
       const pipWin =
         activePipWindow && !activePipWindow.closed
           ? activePipWindow
-          : await pipApi.requestWindow({ width: 390, height: 390 });
+          : await pipApi.requestWindow({ width: 360, height: 450 });
       activePipWindow = pipWin;
       activePipSpeakUnsub?.();
       activePipSpeakUnsub = null;
+      activePipSpeechUnsub?.();
+      activePipSpeechUnsub = null;
       pipWin.document.body.innerHTML = '';
       pipWin.document.documentElement.dir = 'rtl';
       pipWin.document.documentElement.lang = 'ar';
       pipWin.document.documentElement.style.cssText = 'height:100%;width:100%;margin:0;padding:0;';
       pipWin.document.body.style.cssText =
-        'margin:0;padding:0;width:100%;min-height:100vh;display:flex;flex-direction:column;font-family:"IBM Plex Sans Arabic",system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;';
+        'margin:0;padding:0;width:100%;min-height:100vh;display:flex;flex-direction:column;font-family:"IBM Plex Sans Arabic",system-ui,-apple-system,sans-serif;background:#020617;color:#f8fafc;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;border:2px solid #facc15;';
 
       const cfg = loadAssistantAvatarVideoConfig();
-      const spUrl = isValidAssistantVideoUrl(cfg.speakingVideos[cfg.selectedSpeakingIndex]?.url || '')
-        ? (cfg.speakingVideos[cfg.selectedSpeakingIndex]?.url || '').trim()
-        : '';
-      const siUrl = isValidAssistantVideoUrl(cfg.silentVideos[cfg.selectedSilentIndex]?.url || '')
-        ? (cfg.silentVideos[cfg.selectedSilentIndex]?.url || '').trim()
-        : '';
+      const orderedSpeakingCandidates = [
+        cfg.speakingVideos[cfg.selectedSpeakingIndex]?.url || '',
+        ...cfg.speakingVideos
+          .filter((_, idx) => idx !== cfg.selectedSpeakingIndex)
+          .map((s) => s.url || ''),
+      ]
+        .map((u) => resolveAssistantVideoCandidates(u))
+        .filter((list) => list.length > 0);
+      let pipSpeakIdx = 0;
+      const silentCandidates = resolveAssistantVideoCandidates(
+        cfg.silentVideos[cfg.selectedSilentIndex]?.url || cfg.silentVideos[0]?.url || ''
+      );
 
       const videoStage = pipWin.document.createElement('div');
       videoStage.style.cssText =
-        'position:sticky;top:0;z-index:0;width:100%;aspect-ratio:1/1;background:#020617;overflow:hidden;flex-shrink:0;';
+        'position:sticky;top:0;z-index:0;width:100%;aspect-ratio:4/5;background:#020617;overflow:hidden;flex-shrink:0;';
 
-      const mkPipVideo = (url: string) => {
+      const mkPipVideo = (candidates: string[], shouldLoop: boolean) => {
+        let attemptIdx = 0;
         const v = pipWin.document.createElement('video');
-        v.src = url;
+        v.src = candidates[0] || '';
         v.autoplay = true;
-        v.loop = true;
+        v.loop = shouldLoop;
         v.muted = true;
         v.defaultMuted = true;
         v.playsInline = true;
         v.preload = 'auto';
         v.style.cssText =
-          'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity 150ms ease;';
+          'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;';
         v.onloadeddata = () => {
           v.muted = true;
           void v.play().catch(() => undefined);
         };
+        v.onerror = () => {
+          attemptIdx += 1;
+          if (attemptIdx < candidates.length) {
+            v.src = candidates[attemptIdx];
+            v.load();
+            void v.play().catch(() => undefined);
+          }
+        };
         return v;
       };
 
-      const spVid = spUrl ? mkPipVideo(spUrl) : null;
-      const siVid = siUrl ? mkPipVideo(siUrl) : null;
-      if (spVid) videoStage.appendChild(spVid);
-      if (siVid) videoStage.appendChild(siVid);
+      const siVid = silentCandidates.length > 0 ? mkPipVideo(silentCandidates, true) : null;
+      if (siVid) {
+        siVid.style.zIndex = '1';
+        siVid.style.opacity = '1';
+        siVid.onpause = () => {
+          void siVid.play().catch(() => undefined);
+        };
+        videoStage.appendChild(siVid);
+      }
+
+      const spVid =
+        orderedSpeakingCandidates.length > 0
+          ? mkPipVideo(orderedSpeakingCandidates[0], orderedSpeakingCandidates.length <= 1)
+          : null;
+      if (spVid) {
+        spVid.style.zIndex = '2';
+        spVid.onended = () => {
+          if (!isAgentVoiceActive()) return;
+          if (orderedSpeakingCandidates.length > 1) {
+            pipSpeakIdx = (pipSpeakIdx + 1) % orderedSpeakingCandidates.length;
+            spVid.src = orderedSpeakingCandidates[pipSpeakIdx][0] || '';
+          } else {
+            try {
+              spVid.currentTime = 0;
+            } catch {
+              // ignore
+            }
+          }
+          void spVid.play().catch(() => undefined);
+        };
+        videoStage.appendChild(spVid);
+      }
 
       const fallbackBox = pipWin.document.createElement('div');
       fallbackBox.style.cssText =
-        'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;color:#ffffff;';
-      const fallbackBadge = pipWin.document.createElement('div');
-      fallbackBadge.style.cssText =
-        'font-size:13px;font-weight:800;';
-      const fallbackSub = pipWin.document.createElement('div');
-      fallbackSub.style.cssText = 'font-size:11px;color:#cbd5e1;';
-      fallbackSub.textContent = 'أرسل رابط فيديو الكلام وفيديو السكوت لدمجهما في التطبيق.';
-      fallbackBox.append(fallbackBadge, fallbackSub);
+        'position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;padding:16px;';
+      const fallbackOrb = pipWin.document.createElement('div');
+      fallbackOrb.style.cssText =
+        'width:76px;height:76px;border-radius:9999px;border:2px solid #facc15;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 30% 30%,#1e3a8a,#020617);box-shadow:0 0 28px rgba(250,204,21,0.45);transition:all 200ms ease;';
+      fallbackOrb.innerHTML =
+        '<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fef08a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>';
+      fallbackBox.append(fallbackOrb);
       videoStage.appendChild(fallbackBox);
 
       const applyPipSpeakingUi = (speaking: boolean) => {
+        if (siVid) {
+          siVid.style.opacity = '1';
+          siVid.style.zIndex = '1';
+          if (siVid.paused) void siVid.play().catch(() => undefined);
+        }
         if (spVid) {
           spVid.style.opacity = speaking ? '1' : '0';
-          spVid.style.zIndex = speaking ? '2' : '1';
-          if (spVid.paused) void spVid.play().catch(() => undefined);
-        }
-        if (siVid) {
-          siVid.style.opacity = !speaking ? '1' : '0';
-          siVid.style.zIndex = !speaking ? '2' : '1';
-          if (siVid.paused) void siVid.play().catch(() => undefined);
+          spVid.style.zIndex = '2';
+          if (speaking) {
+            if (spVid.readyState >= 2) {
+              try {
+                spVid.currentTime = 0;
+              } catch {
+                // ignore
+              }
+            }
+            void spVid.play().catch(() => undefined);
+          } else {
+            spVid.pause();
+          }
         }
         const needsFallback = speaking ? !spVid : !siVid;
         fallbackBox.style.display = needsFallback ? 'flex' : 'none';
         fallbackBox.style.background = speaking
           ? 'linear-gradient(180deg,#0f172a,#172554,#020617)'
           : 'linear-gradient(180deg,#020617,#0f172a,#020617)';
-        fallbackBadge.textContent = speaking
-          ? 'المساعد يتحدث الآن'
-          : 'المساعد في وضع السكوت والاستماع';
+        fallbackOrb.style.borderColor = speaking ? '#34d399' : '#facc15';
+        fallbackOrb.style.boxShadow = speaking
+          ? '0 0 36px rgba(52,211,153,0.65)'
+          : '0 0 22px rgba(250,204,21,0.38)';
       };
+
+      const pipSpeechEl = pipWin.document.createElement('div');
+      pipSpeechEl.style.cssText =
+        'position:fixed;inset-x:10px;bottom:14px;z-index:9999;pointer-events:none;text-align:center;font-family:"IBM Plex Sans Arabic","Cairo",system-ui,sans-serif;font-size:17px;font-weight:800;line-height:1.38;color:#ffffff;-webkit-text-fill-color:#ffffff;-webkit-text-stroke:2.2px #facc15;paint-order:stroke fill;text-shadow:0 0 8px rgba(250,204,21,0.45),0 2px 5px rgba(2,6,23,0.9);background:transparent;border:0;';
+
+      const unsubPipSpeech = subscribeAssistantLiveSnapshot((snap) => {
+        const text = (snap.interimTranscript || snap.lastTranscript || '').trim();
+        pipSpeechEl.textContent = text;
+        pipSpeechEl.style.display = text && !snap.micMuted ? 'block' : 'none';
+      });
+      activePipSpeechUnsub = unsubPipSpeech;
 
       applyPipSpeakingUi(isAgentVoiceActive());
       const unsubPipSpeak = subscribeAgentSpeakingChange((speaking) => {
@@ -303,8 +374,12 @@ export const agentNotificationService = {
         'pagehide',
         () => {
           unsubPipSpeak();
+          unsubPipSpeech();
           if (activePipSpeakUnsub === unsubPipSpeak) {
             activePipSpeakUnsub = null;
+          }
+          if (activePipSpeechUnsub === unsubPipSpeech) {
+            activePipSpeechUnsub = null;
           }
         },
         { once: true }
@@ -312,7 +387,7 @@ export const agentNotificationService = {
 
       const sheetWrap = pipWin.document.createElement('div');
       sheetWrap.style.cssText =
-        'position:relative;z-index:10;margin-top:-12px;border-radius:16px 16px 0 0;background:linear-gradient(145deg,#f8faff,#ffffff,#ecfdf5);padding:14px;box-shadow:0 -10px 24px rgba(15,23,42,0.18);border-top:1px solid #e2e8f0;flex:1;';
+        'position:relative;z-index:10;margin-top:-12px;border-radius:16px 16px 0 0;background:rgba(2,6,23,0.94);padding:12px;border-top:1px solid rgba(250,204,21,0.45);flex:1;color:#f8fafc;';
 
       const headerRow = pipWin.document.createElement('div');
       headerRow.style.cssText =
@@ -320,112 +395,76 @@ export const agentNotificationService = {
 
       const badge = pipWin.document.createElement('div');
       badge.textContent =
-        alert.kind === 'task_completed'
-          ? 'تم التنفيذ — المساعد الشخصي'
-          : alert.kind === 'rule_checkpoint'
-            ? 'استئذان إلزامي قبل التنفيذ'
-            : 'نافذة المساعد العائمة دائماً';
+        alert.requiresDecision
+          ? 'الوكيل توقف ويطلب قرارك'
+          : alert.kind === 'task_completed'
+            ? 'تم التنفيذ — المساعد الشخصي'
+            : 'نافذة المساعد العائمة';
       badge.style.cssText =
-        'display:inline-block;padding:4px 10px;border-radius:10px;font-size:11px;font-weight:700;background:#2563eb;color:#fff;';
+        'display:inline-block;padding:4px 10px;border-radius:10px;font-size:11px;font-weight:800;background:#facc15;color:#0f172a;';
 
-      const statusNote = pipWin.document.createElement('span');
-      statusNote.textContent = 'نشط في المقدمة والواتساب';
-      statusNote.style.cssText = 'font-size:11px;font-weight:700;color:#047857;';
-      headerRow.append(badge, statusNote);
+      const vibrateBtn = pipWin.document.createElement('button');
+      vibrateBtn.type = 'button';
+      vibrateBtn.textContent = 'نبضة اهتزاز';
+      vibrateBtn.style.cssText =
+        'padding:4px 9px;border:1px solid rgba(250,204,21,0.35);border-radius:8px;background:rgba(255,255,255,0.08);color:#fde047;font-size:10.5px;font-weight:700;cursor:pointer;';
+      vibrateBtn.onclick = () => {
+        this.triggerPhoneVibration('continuous_pulse');
+        handlers?.onVibrate?.('continuous_pulse');
+      };
+      headerRow.append(badge, vibrateBtn);
 
       const title = pipWin.document.createElement('h3');
       title.textContent = alert.title || 'أنا المساعد الشخصي للعميد';
-      title.style.cssText = 'margin:0 0 6px;font-size:14px;font-weight:800;color:#0f172a;';
+      title.style.cssText = 'margin:0 0 6px;font-size:13.5px;font-weight:800;color:#fef08a;';
 
       const body = pipWin.document.createElement('p');
       body.textContent =
         alert.egyptianMessage ||
         'أنا المساعد الشخصي للعميد، خير يا فندم، أقدر أساعدك إزاي؟';
       body.style.cssText =
-        'margin:0 0 10px;padding:10px;border-radius:12px;background:#fff;border:1px solid #cbd5e1;font-size:12.5px;line-height:1.55;color:#1e293b;';
-
-      const form = pipWin.document.createElement('form');
-      form.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
-
-      const input = pipWin.document.createElement('input');
-      input.type = 'text';
-      input.placeholder = 'اكتب أمرك (اهتزاز / واتساب / فيس / بحث)...';
-      input.style.cssText =
-        'flex:1;min-width:0;height:36px;padding:0 10px;border-radius:10px;border:1px solid #cbd5e1;font-size:12px;background:#fff;color:#0f172a;';
-
-      const sendBtn = pipWin.document.createElement('button');
-      sendBtn.type = 'submit';
-      sendBtn.textContent = 'تنفيذ';
-      sendBtn.style.cssText =
-        'height:36px;padding:0 14px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:12px;font-weight:700;cursor:pointer;';
-
-      form.onsubmit = (ev) => {
-        ev.preventDefault();
-        const cmd = input.value.trim();
-        if (!cmd) return;
-        input.value = '';
-        body.textContent = `جاري تنفيذ "${cmd}" ومزامنة النتيجة مع النافذة العائمة والواتساب.`;
-        this.triggerPhoneVibration('command_start');
-        handlers?.onSendCommand?.(cmd);
-      };
-      form.append(input, sendBtn);
-
-      const quickToolsRow = pipWin.document.createElement('div');
-      quickToolsRow.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
-
-      const vibrateBtn = pipWin.document.createElement('button');
-      vibrateBtn.type = 'button';
-      vibrateBtn.textContent = 'تشغيل الاهتزاز';
-      vibrateBtn.style.cssText =
-        'flex:1;padding:7px;border:1px solid #c7d2fe;border-radius:10px;background:#eef2ff;color:#3730a3;font-size:11px;font-weight:700;cursor:pointer;';
-      vibrateBtn.onclick = () => {
-        this.triggerPhoneVibration('continuous_pulse');
-        handlers?.onVibrate?.('continuous_pulse');
-      };
-
-      const speakBtn = pipWin.document.createElement('button');
-      speakBtn.type = 'button';
-      speakBtn.textContent = 'تحدّث معي';
-      speakBtn.style.cssText =
-        'flex:1;padding:7px;border:1px solid #fecdd3;border-radius:10px;background:#fff1f2;color:#be123c;font-size:11px;font-weight:700;cursor:pointer;';
-      speakBtn.onclick = () => {
-        handlers?.onSpeakPrompt?.(
-          alert.egyptianMessage || 'أنا المساعد الشخصي للعميد، خير يا فندم، أقدر أساعدك إزاي؟'
-        );
-      };
-      quickToolsRow.append(vibrateBtn, speakBtn);
+        'margin:0 0 10px;padding:9px;border-radius:12px;background:rgba(255,255,255,0.06);border:1px solid rgba(250,204,21,0.28);font-size:12px;line-height:1.55;color:#f1f5f9;';
 
       const actionRow = pipWin.document.createElement('div');
-      actionRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+      actionRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;';
 
       if (alert.requiresDecision) {
-        const approveBtn = pipWin.document.createElement('button');
-        approveBtn.type = 'button';
-        approveBtn.textContent = 'موافقة وتنفيذ';
-        approveBtn.style.cssText =
-          'flex:1;padding:9px;border:0;border-radius:10px;background:#059669;color:#fff;font-size:12px;font-weight:700;cursor:pointer;';
-        approveBtn.onclick = () => {
-          this.triggerPhoneVibration('task_done');
-          handlers?.onApprove?.(alert);
-        };
-
-        const rejectBtn = pipWin.document.createElement('button');
-        rejectBtn.type = 'button';
-        rejectBtn.textContent = 'رفض وإيقاف';
-        rejectBtn.style.cssText =
-          'flex:1;padding:9px;border:1px solid #fecaca;border-radius:10px;background:#fef2f2;color:#b91c1c;font-size:12px;font-weight:700;cursor:pointer;';
-        rejectBtn.onclick = () => {
-          handlers?.onReject?.(alert);
-        };
-
-        actionRow.append(approveBtn, rejectBtn);
+        const pipChoices: AgentDecisionChoice[] =
+          alert.choices && alert.choices.length > 0
+            ? alert.choices
+            : [
+                { id: 'pip-yes', label: 'نعم — موافقة وتنفيذ', tone: 'yes', actionKind: 'approve' },
+                { id: 'pip-no', label: 'لا — رفض وإيقاف', tone: 'no', actionKind: 'reject' },
+              ];
+        for (const ch of pipChoices) {
+          const btn = pipWin.document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = ch.label;
+          btn.style.cssText =
+            ch.tone === 'yes'
+              ? 'flex:1;min-width:120px;padding:9px;border:0;border-radius:10px;background:#facc15;color:#0f172a;font-size:12px;font-weight:800;cursor:pointer;'
+              : ch.tone === 'no'
+                ? 'flex:1;min-width:120px;padding:9px;border:1px solid rgba(244,63,94,0.6);border-radius:10px;background:rgba(225,29,72,0.2);color:#fecdd3;font-size:12px;font-weight:800;cursor:pointer;'
+                : 'width:100%;padding:8px;border:1px solid rgba(250,204,21,0.35);border-radius:10px;background:rgba(255,255,255,0.08);color:#fff;font-size:11.5px;font-weight:700;cursor:pointer;';
+          btn.onclick = () => {
+            this.triggerPhoneVibration(ch.tone === 'no' ? 'short_tap' : 'task_done');
+            if (handlers?.onSelectChoice) {
+              handlers.onSelectChoice(alert, ch);
+            } else if (ch.actionKind === 'reject' || ch.tone === 'no') {
+              handlers?.onReject?.(alert);
+            } else {
+              handlers?.onApprove?.(alert);
+            }
+          };
+          actionRow.append(btn);
+        }
       }
 
       const focusBtn = pipWin.document.createElement('button');
       focusBtn.type = 'button';
-      focusBtn.textContent = 'فتح واجهة التطبيق الكاملة';
+      focusBtn.textContent = 'العودة لواجهة التطبيق';
       focusBtn.style.cssText =
-        'width:100%;margin-top:6px;padding:9px;border:0;border-radius:10px;background:linear-gradient(90deg,#2563eb,#10b981);color:#fff;font-size:12px;font-weight:700;cursor:pointer;';
+        'width:100%;padding:9px;border:1px solid rgba(255,255,255,0.2);border-radius:10px;background:rgba(255,255,255,0.08);color:#e2e8f0;font-size:11.5px;font-weight:700;cursor:pointer;';
       focusBtn.onclick = () => {
         window.focus();
         handlers?.onFocusMainApp?.();
@@ -435,12 +474,10 @@ export const agentNotificationService = {
         headerRow,
         title,
         body,
-        form,
-        quickToolsRow,
         actionRow,
         focusBtn
       );
-      pipWin.document.body.append(videoStage, sheetWrap);
+      pipWin.document.body.append(videoStage, sheetWrap, pipSpeechEl);
       return true;
     } catch {
       return false;

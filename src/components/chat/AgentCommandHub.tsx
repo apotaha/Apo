@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Calendar,
   Camera,
   CheckCircle2,
+  Clock,
   Code2,
   ExternalLink,
   Eye,
@@ -18,6 +20,7 @@ import {
   MicOff,
   PhoneCall,
   PhoneOff,
+  Play,
   RefreshCw,
   Search,
   Send,
@@ -31,14 +34,17 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AgentDecisionChoice,
   AgentRule,
   AgentTask,
   GeneratedVideoStory,
+  SuggestedChatChoice,
   VisionImageAnalysisReport,
   WhatsAppConfig,
 } from '../../types/workspace';
 import { agentRulesService } from '../../services/agentRulesService';
 import { resolveApiUrl } from '../../services/apiBaseUrl';
+import { buildWorkspaceAwarenessSummary } from '../../services/assistantLiveBridge';
 import {
   GeminiLiveSessionController,
   speakAgentTextViaGeminiTts,
@@ -51,6 +57,15 @@ import {
   type ExtractedVideoPackage,
 } from '../../services/videoLayerExtractor';
 import { AiVideoStoryPlayer } from './AiVideoStoryPlayer';
+import {
+  appendSavedChatArchive,
+  buildSpokenReviewOfCommands,
+  recordOrderedCommand,
+  updateOrderedCommand,
+} from '../../services/orderedCommandHistoryService';
+import { OrderedCommandsProgressPanel } from '../common/OrderedCommandsProgressPanel';
+
+const HUB_MESSAGES_STORAGE_KEY = 'madar_hub_messages_v1';
 
 export interface GeneratedAppPayload {
   appTitle: string;
@@ -63,6 +78,7 @@ export interface ChatTaskPlanPayload {
   title: string;
   agentSpecialty?: string;
   steps?: string[];
+  suggestedTimeLabel?: string;
 }
 
 interface AttachmentItem {
@@ -84,6 +100,11 @@ interface HubMessage {
   sources?: Array<{ title: string; uri: string }>;
   createdTaskId?: string;
   createdTaskTitle?: string;
+  scheduledTaskId?: string;
+  scheduledLabel?: string;
+  proposedTaskPlan?: ChatTaskPlanPayload;
+  suggestedChoices?: SuggestedChatChoice[];
+  sourcePrompt?: string;
   builtApp?: GeneratedAppPayload;
   videoStory?: GeneratedVideoStory;
   liveUrl?: string;
@@ -118,16 +139,28 @@ interface AgentCommandHubProps {
     requiresDecision: boolean,
     decisionQuestion?: string
   ) => string;
+  onScheduleTaskFromChat?: (
+    plan: ChatTaskPlanPayload,
+    originalPrompt: string,
+    scheduledDate: string,
+    scheduledTime: string
+  ) => { taskId: string; scheduleId: string };
   onBuildAppFromChat: (
     app: GeneratedAppPayload,
     originalPrompt: string
   ) => string;
-  onTriggerDecisionAlert: (title: string, question: string, taskId?: string) => void;
+  onTriggerDecisionAlert: (
+    title: string,
+    question: string,
+    taskId?: string,
+    choices?: AgentDecisionChoice[]
+  ) => void;
   onAutoSyncCommandResult?: (payload: ChatCommandSyncPayload) => void;
   onOpenSiteInBrowser?: (siteTarget: string, autoTriggered?: boolean) => Promise<void> | void;
   onOpenTaskWindow: (taskId: string) => void;
   onOpenCodeTab: () => void;
   onOpenTelegramStudio?: () => void;
+  onOpenExecutedCommands?: () => void;
 }
 
 type ChatMode = 'auto' | 'vision' | 'search' | 'plan_task' | 'build_app' | 'video_story';
@@ -149,6 +182,7 @@ export function AgentCommandHub({
   agentVoiceEnabled,
   onToggleAgentVoice,
   onCreateTaskFromChat,
+  onScheduleTaskFromChat,
   onBuildAppFromChat,
   onTriggerDecisionAlert,
   onAutoSyncCommandResult,
@@ -156,22 +190,37 @@ export function AgentCommandHub({
   onOpenTaskWindow,
   onOpenCodeTab,
   onOpenTelegramStudio,
+  onOpenExecutedCommands,
 }: AgentCommandHubProps) {
   const [mode, setMode] = useState<ChatMode>('auto');
   const [chatProvider, setChatProvider] = useState<'gemini' | 'groq'>('gemini');
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [scheduleDraftByMsgId, setScheduleDraftByMsgId] = useState<
+    Record<string, { open: boolean; date: string; time: string }>
+  >({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<HubMessage[]>([
-    {
-      id: 'hub-welcome',
-      sender: 'agent',
-      text: 'أهلاً بك يا فندم في المحادثة الشاملة! تقدر هنا تكلمني لايف بالصوت والكاميرا (يراني أثناء الكلام)، ترفع صور لقراءتها وتحليلها بدقة، تحلّل أي فيديو (من دقيقة حتى ساعة+) بالرابط أو الرفع وتعيد إنتاجه بشخصيات جديدة وتصميم عالي الجودة، أو تطلب فتح أي موقع بأمان.',
-      timestamp: new Date().toTimeString().slice(0, 8),
-    },
-  ]);
+  const [messages, setMessages] = useState<HubMessage[]>(() => {
+    const welcome: HubMessage[] = [
+      {
+        id: 'hub-welcome',
+        sender: 'agent',
+        text: 'أهلاً بك يا فندم في المحادثة الشاملة! تقدر هنا تكلمني لايف بالصوت والكاميرا (يراني أثناء الكلام)، ترفع صور لقراءتها وتحليلها بدقة، تحلّل أي فيديو (من دقيقة حتى ساعة+) بالرابط أو الرفع وتعيد إنتاجه بشخصيات جديدة وتصميم عالي الجودة، أو تطلب فتح أي موقع بأمان.',
+        timestamp: new Date().toTimeString().slice(0, 8),
+      },
+    ];
+    if (typeof window === 'undefined') return welcome;
+    try {
+      const saved = window.localStorage.getItem(HUB_MESSAGES_STORAGE_KEY);
+      if (!saved) return welcome;
+      const parsed = JSON.parse(saved) as HubMessage[];
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : welcome;
+    } catch {
+      return welcome;
+    }
+  });
 
   // Gemini Live voice + 1 FPS computer vision state
   const [liveStatus, setLiveStatus] = useState<'idle' | 'connecting' | 'live' | 'error'>(
@@ -226,6 +275,29 @@ export function AgentCommandHub({
   const composerStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        // Persist stripped messages (avoid blowing localStorage quota with giant base64 attachments)
+        const compact = messages.slice(-60).map((m) => ({
+          ...m,
+          attachments: undefined,
+        }));
+        window.localStorage.setItem(HUB_MESSAGES_STORAGE_KEY, JSON.stringify(compact));
+      } catch {
+        // ignore storage quota errors
+      }
+      const newest = messages[messages.length - 1];
+      if (newest && newest.id !== 'hub-welcome') {
+        appendSavedChatArchive({
+          id: newest.id,
+          sender: newest.sender,
+          text: newest.text,
+          channel: 'hub',
+          timestamp: newest.timestamp,
+          linkedTaskId: newest.createdTaskId,
+        });
+      }
+    }
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
@@ -532,6 +604,27 @@ export function AgentCommandHub({
     setMessages((prev) => [...prev, userMsg]);
     if (!overrideText) setInput('');
     if (!overrideAttachments) setAttachments([]);
+
+    if (
+      /(راجع|مراجعة|الأوامر\s*المنفذة|الأوامر\s*التي\s*تم|أقرب\s*أمر)/i.test(displayUserText) &&
+      !/(افتح\s*صفحة)/i.test(displayUserText)
+    ) {
+      const reviewSummary = buildSpokenReviewOfCommands();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `rev-${Date.now()}`,
+          sender: 'agent',
+          text: reviewSummary,
+          timestamp: new Date().toTimeString().slice(0, 8),
+        },
+      ]);
+      if (agentVoiceEnabled) {
+        void speakEgyptianVoice(reviewSummary, 'egyptian_female');
+      }
+      return;
+    }
+
     setLoading(true);
 
     const wantsVideoStory =
@@ -597,6 +690,17 @@ export function AgentCommandHub({
         }
 
         const analysis = visionData.analysis;
+        const visOrder = recordOrderedCommand({
+          commandText: displayUserText,
+          source: 'command_hub',
+          progressPercent: 100,
+          status: analysis.requiresImportantDecision ? 'paused' : 'completed',
+          latestCheckpointNote: analysis.titleArabic,
+        });
+        updateOrderedCommand(visOrder.id, {
+          assistantReply: analysis.spokenSummaryEgyptian || analysis.sceneOverviewArabic,
+        });
+
         if (analysis.requiresImportantDecision && analysis.importantDecisionQuestion) {
           onTriggerDecisionAlert(
             'قرار مهم مكتشف عبر الرؤية الحاسوبية',
@@ -785,6 +889,7 @@ export function AgentCommandHub({
           })),
           rulesSummary: agentRulesService.buildPrimaryRulesReferenceSummary(rules),
           activeTaskTitle: activeTask?.title,
+          screenContext: buildWorkspaceAwarenessSummary({ activeTaskTitle: activeTask?.title }),
         }),
       });
 
@@ -798,12 +903,16 @@ export function AgentCommandHub({
           | 'decision_needed'
           | 'open_site'
           | 'telegram_factory';
+        executionRequested?: boolean;
         replyText?: string;
         voiceSummary?: string;
         requiresDecision?: boolean;
         decisionQuestion?: string;
+        decisionChoices?: AgentDecisionChoice[];
+        suggestedChoices?: SuggestedChatChoice[];
         siteTarget?: string;
         taskPlan?: ChatTaskPlanPayload;
+        proposedTaskPlan?: ChatTaskPlanPayload;
         generatedApp?: GeneratedAppPayload;
         telegramResult?: any;
         sources?: Array<{ title: string; uri: string }>;
@@ -830,8 +939,22 @@ export function AgentCommandHub({
       let builtLiveUrl: string | undefined;
       let builtStoredInR2 = false;
 
+      const shouldExecuteTaskNow =
+        data.actionType === 'create_task' &&
+        Boolean(data.taskPlan?.title) &&
+        (data.executionRequested === true || activeMode === 'plan_task');
+
       if (data.actionType === 'open_site' && data.siteTarget) {
         void onOpenSiteInBrowser?.(data.siteTarget, true);
+        const siteEntry = recordOrderedCommand({
+          commandText: displayUserText,
+          source: 'command_hub',
+          progressPercent: 100,
+          status: 'completed',
+          targetSection: 'browser',
+          latestCheckpointNote: `تم فتح ${data.siteTarget}`,
+        });
+        updateOrderedCommand(siteEntry.id, { assistantReply: data.replyText });
       } else if (data.actionType === 'build_app' && data.generatedApp?.previewHtml) {
         builtApp = data.generatedApp;
         createdTaskId = onBuildAppFromChat(
@@ -839,6 +962,19 @@ export function AgentCommandHub({
           promptText || data.generatedApp.appTitle
         );
         createdTaskTitle = data.generatedApp.appTitle;
+        const appEntry = recordOrderedCommand({
+          commandText: displayUserText,
+          source: 'command_hub',
+          progressPercent: 100,
+          status: 'completed',
+          linkedTaskId: createdTaskId,
+          targetSection: 'workspace',
+          latestCheckpointNote: `تم بناء التطبيق "${data.generatedApp.appTitle}" بالكامل`,
+        });
+        updateOrderedCommand(appEntry.id, {
+          title: `بناء: ${data.generatedApp.appTitle}`,
+          assistantReply: data.replyText,
+        });
 
         try {
           const cfDeployRes = await fetch(resolveApiUrl('/api/cloudflare/deploy-app'), {
@@ -875,7 +1011,7 @@ export function AgentCommandHub({
         } catch {
           // Non-fatal if Cloudflare deploy route is unavailable
         }
-      } else if (data.actionType === 'create_task' && data.taskPlan?.title) {
+      } else if (shouldExecuteTaskNow && data.taskPlan?.title) {
         createdTaskId = onCreateTaskFromChat(
           data.taskPlan,
           promptText,
@@ -883,28 +1019,49 @@ export function AgentCommandHub({
           data.decisionQuestion
         );
         createdTaskTitle = data.taskPlan.title;
+        recordOrderedCommand({
+          commandText: displayUserText,
+          source: 'command_hub',
+          title: data.taskPlan.title,
+          linkedTaskId: createdTaskId,
+          targetSection: 'workspace',
+          status: data.requiresDecision ? 'paused' : 'in_progress',
+          progressPercent: 20,
+          planSteps: (
+            data.taskPlan.steps ?? ['تحليل المتطلبات', 'إعداد خطة التنفيذ', 'تنفيذ المخرجات', 'المراجعة النهائية']
+          ).map((st, idx) => ({
+            id: `hub-step-${idx}`,
+            title: st,
+            status: idx === 0 ? 'current' : 'remaining',
+          })),
+          latestCheckpointNote: `تم إنشاء خطة "${data.taskPlan.title}" وجاري التنفيذ`,
+        });
       }
 
       if (data.requiresDecision || data.actionType === 'decision_needed') {
+        if (!createdTaskId) {
+          recordOrderedCommand({
+            commandText: displayUserText,
+            source: 'command_hub',
+            status: 'paused',
+            progressPercent: 75,
+            latestCheckpointNote: data.decisionQuestion || 'متوقف بانتظار قرارك',
+          });
+        }
         onTriggerDecisionAlert(
           'قرار مطلوب من الوكيل',
           data.decisionQuestion || data.replyText || 'الوكيل توقف عند خطوة تحتاج موافقتك.',
-          createdTaskId ?? activeTask?.id
+          createdTaskId ?? activeTask?.id,
+          data.decisionChoices
         );
-      } else if (
-        data.actionType !== 'build_app' &&
-        data.actionType !== 'create_task' &&
-        data.actionType !== 'open_site'
-      ) {
+      } else if (activeMode === 'search' && data.sources && data.sources.length > 0) {
         onAutoSyncCommandResult?.({
-          title: activeMode === 'search' ? 'نتائج البحث الجاهزة' : 'رد الوكيل على طلبك',
+          title: 'نتائج البحث الجاهزة',
           egyptianSummary:
-            data.voiceSummary ||
-            (data.replyText ?? '').slice(0, 180) ||
-            'خلصت طلبك وبعتلك التفاصيل كاملة على الواتساب.',
+            data.voiceSummary || (data.replyText ?? '').slice(0, 180) || 'تم جلب نتائج البحث والمصادر.',
           promptText,
-          replyText: data.replyText || 'تم تنفيذ الطلب بنجاح.',
-          links: (data.sources ?? []).map((src) => ({
+          replyText: data.replyText || 'تم تنفيذ البحث.',
+          links: data.sources.map((src) => ({
             label: src.title,
             url: src.uri,
             explanation: 'مصدر ناتج عن بحث الوكيل الذكي',
@@ -913,14 +1070,22 @@ export function AgentCommandHub({
         });
       }
 
+      const candidatePlan =
+        !shouldExecuteTaskNow && !createdTaskId
+          ? data.proposedTaskPlan || (data.taskPlan?.title ? data.taskPlan : undefined)
+          : undefined;
+
       const replyMessage: HubMessage = {
         id: `a-${Date.now()}`,
         sender: 'agent',
-        text: data.replyText || 'تم تنفيذ الطلب بنجاح.',
+        text: data.replyText || 'أهلاً بك، أنا معك للمناقشة أو التنفيذ وقت ما تأمر.',
         timestamp: new Date().toTimeString().slice(0, 8),
         sources: data.sources,
         createdTaskId,
         createdTaskTitle,
+        proposedTaskPlan: candidatePlan,
+        suggestedChoices: Array.isArray(data.suggestedChoices) ? data.suggestedChoices : undefined,
+        sourcePrompt: promptText || displayUserText,
         builtApp,
         liveUrl: builtLiveUrl,
         storedInR2: builtStoredInR2,
@@ -932,7 +1097,11 @@ export function AgentCommandHub({
 
       setMessages((prev) => [...prev, replyMessage]);
 
-      if (agentVoiceEnabled && (data.voiceSummary || data.replyText)) {
+      if (
+        agentVoiceEnabled &&
+        !(data.requiresDecision || data.actionType === 'decision_needed') &&
+        (data.voiceSummary || data.replyText)
+      ) {
         void speakAgentTextViaGeminiTts(
           data.voiceSummary || data.replyText || '',
           agentVoiceEnabled
@@ -1316,6 +1485,28 @@ export function AgentCommandHub({
         </div>
       )}
 
+      {/* Ordered Commands Progress, Plan Checklist, 5-Star Ratings & Hamada El-Ameed Review */}
+      <OrderedCommandsProgressPanel
+        compact={false}
+        onSpeakReview={(summary) => {
+          void speakEgyptianVoice(summary, 'egyptian_female');
+        }}
+        onOpenExecutedCommandsPage={() => {
+          onOpenExecutedCommands?.();
+        }}
+        onJumpToLatestProgress={(cmd) => {
+          if (cmd.linkedTaskId) {
+            onOpenTaskWindow(cmd.linkedTaskId);
+          } else if (cmd.targetSection === 'executed_commands') {
+            onOpenExecutedCommands?.();
+          } else if (activeTask?.id) {
+            onOpenTaskWindow(activeTask.id);
+          } else {
+            onOpenExecutedCommands?.();
+          }
+        }}
+      />
+
       {/* Main Conversation Stream */}
       <div className="glass-panel rounded-2xl overflow-hidden flex flex-col w-full max-w-full min-w-0">
         <div className="p-3 border-b border-slate-200/80 bg-slate-50/80 flex flex-wrap gap-1.5">
@@ -1668,6 +1859,246 @@ export function AgentCommandHub({
                   </div>
                 )}
 
+                {msg.sender === 'agent' && msg.suggestedChoices && msg.suggestedChoices.length > 0 && (
+                  <div className="rounded-xl border border-blue-200/80 bg-white/95 p-2.5 space-y-2">
+                    <span className="block text-[11px] font-bold text-blue-900">
+                      اختيارات متابعة تفاعلية حول الموضوع:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {msg.suggestedChoices.map((ch) => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => {
+                            if (ch.kind === 'execute_now') {
+                              const planToRun: ChatTaskPlanPayload = msg.proposedTaskPlan ?? {
+                                title: (msg.sourcePrompt || msg.text).slice(0, 56),
+                                agentSpecialty: 'مساعد التنفيذ الميداني',
+                                steps: ['مراجعة المعطيات', 'تنفيذ الخطوات المتفق عليها', 'تسليم المخرج النهائي'],
+                              };
+                              const newId = onCreateTaskFromChat(
+                                planToRun,
+                                msg.sourcePrompt || msg.text,
+                                false
+                              );
+                              recordOrderedCommand({
+                                commandText: msg.sourcePrompt || planToRun.title,
+                                source: 'command_hub',
+                                title: planToRun.title,
+                                linkedTaskId: newId,
+                                targetSection: 'workspace',
+                                status: 'in_progress',
+                                progressPercent: 25,
+                                latestCheckpointNote: `بدأ التنفيذ الصريح لمهمة "${planToRun.title}"`,
+                              });
+                              setMessages((prev) =>
+                                prev.map((m) =>
+                                  m.id === msg.id
+                                    ? { ...m, createdTaskId: newId, createdTaskTitle: planToRun.title }
+                                    : m
+                                )
+                              );
+                              return;
+                            }
+                            if (ch.kind === 'schedule') {
+                              const today = new Date().toISOString().slice(0, 10);
+                              setScheduleDraftByMsgId((prev) => ({
+                                ...prev,
+                                [msg.id]: prev[msg.id] ?? { open: true, date: today, time: '18:00' },
+                              }));
+                              return;
+                            }
+                            void handleSend(ch.followUpPrompt || ch.label, 'auto');
+                          }}
+                          className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border px-3 py-1 text-[11px] font-bold transition-colors ${
+                            ch.kind === 'yes' || ch.kind === 'execute_now'
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                              : ch.kind === 'no'
+                                ? 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                                : ch.kind === 'schedule'
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-blue-300 hover:bg-blue-50'
+                          }`}
+                        >
+                          <Sparkles className="h-3 w-3 shrink-0 text-blue-600" />
+                          <span>{ch.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {msg.sender === 'agent' &&
+                  msg.proposedTaskPlan &&
+                  !msg.createdTaskId &&
+                  !msg.scheduledTaskId && (
+                    <div className="rounded-xl border border-amber-200/90 bg-amber-50/70 p-2.5 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900">
+                            خطة مقترحة جاهزة عند أمرك: {msg.proposedTaskPlan.title}
+                          </p>
+                          {msg.proposedTaskPlan.steps && msg.proposedTaskPlan.steps.length > 0 && (
+                            <p className="text-[11px] text-slate-600 mt-0.5">
+                              {msg.proposedTaskPlan.steps.join(' ← ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const plan = msg.proposedTaskPlan!;
+                            const newId = onCreateTaskFromChat(
+                              plan,
+                              msg.sourcePrompt || msg.text,
+                              false
+                            );
+                            recordOrderedCommand({
+                              commandText: msg.sourcePrompt || plan.title,
+                              source: 'command_hub',
+                              title: plan.title,
+                              linkedTaskId: newId,
+                              targetSection: 'workspace',
+                              status: 'in_progress',
+                              progressPercent: 20,
+                              planSteps: (plan.steps ?? ['تحليل المتطلبات', 'التنفيذ الفعلي', 'المراجعة النهائية']).map(
+                                (st, idx) => ({
+                                  id: `exec-step-${idx}`,
+                                  title: st,
+                                  status: idx === 0 ? 'current' : 'remaining',
+                                })
+                              ),
+                              latestCheckpointNote: `بدأ تنفيذ "${plan.title}" بأمر المستخدم`,
+                            });
+                            setMessages((prev) =>
+                              prev.map((m) =>
+                                m.id === msg.id
+                                  ? { ...m, createdTaskId: newId, createdTaskTitle: plan.title }
+                                  : m
+                              )
+                            );
+                          }}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-l from-emerald-600 to-teal-500 px-3 text-[11px] font-bold text-white hover:opacity-95"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>تنفيذ المهمة الآن</span>
+                        </button>
+
+                        {onScheduleTaskFromChat && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const today = new Date().toISOString().slice(0, 10);
+                              setScheduleDraftByMsgId((prev) => ({
+                                ...prev,
+                                [msg.id]: {
+                                  open: !(prev[msg.id]?.open ?? false),
+                                  date: prev[msg.id]?.date || today,
+                                  time: prev[msg.id]?.time || '18:00',
+                                },
+                              }));
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                          >
+                            <Calendar className="h-3.5 w-3.5" />
+                            <span>جدولة المهمة بوقت محدد</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {scheduleDraftByMsgId[msg.id]?.open && onScheduleTaskFromChat && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-white p-2">
+                          <input
+                            type="date"
+                            value={scheduleDraftByMsgId[msg.id].date}
+                            onChange={(e) =>
+                              setScheduleDraftByMsgId((prev) => ({
+                                ...prev,
+                                [msg.id]: { ...prev[msg.id], date: e.target.value },
+                              }))
+                            }
+                            className="h-8 rounded-lg border border-slate-200 px-2 text-[11px] font-mono"
+                          />
+                          <div className="flex items-center gap-1">
+                            <Clock className="h-3.5 w-3.5 text-slate-500" />
+                            <input
+                              type="time"
+                              value={scheduleDraftByMsgId[msg.id].time}
+                              onChange={(e) =>
+                                setScheduleDraftByMsgId((prev) => ({
+                                  ...prev,
+                                  [msg.id]: { ...prev[msg.id], time: e.target.value },
+                                }))
+                              }
+                              className="h-8 rounded-lg border border-slate-200 px-2 text-[11px] font-mono"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const draft = scheduleDraftByMsgId[msg.id];
+                              const plan = msg.proposedTaskPlan!;
+                              const scheduled = onScheduleTaskFromChat(
+                                plan,
+                                msg.sourcePrompt || msg.text,
+                                draft.date,
+                                draft.time
+                              );
+                              recordOrderedCommand({
+                                commandText: `جدولة: ${plan.title} (${draft.date} ${draft.time})`,
+                                source: 'command_hub',
+                                title: `مجدولة: ${plan.title}`,
+                                linkedTaskId: scheduled.taskId,
+                                targetSection: 'schedule',
+                                status: 'paused',
+                                progressPercent: 15,
+                                latestCheckpointNote: `تمت الجدولة ليوم ${draft.date} الساعة ${draft.time}`,
+                              });
+                              setScheduleDraftByMsgId((prev) => ({
+                                ...prev,
+                                [msg.id]: { ...draft, open: false },
+                              }));
+                              setMessages((prev) =>
+                                prev.map((m) =>
+                                  m.id === msg.id
+                                    ? {
+                                        ...m,
+                                        scheduledTaskId: scheduled.taskId,
+                                        scheduledLabel: `${draft.date} · ${draft.time}`,
+                                      }
+                                    : m
+                                )
+                              );
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-3 text-[11px] font-bold text-white hover:bg-blue-700"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>تأكيد الجدولة</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                {msg.scheduledTaskId && msg.scheduledLabel && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs">
+                    <span className="font-bold text-indigo-900">
+                      تمت جدولة المهمة فعلياً لموعد: {msg.scheduledLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenTaskWindow(msg.scheduledTaskId!)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                    >
+                      <Layers className="h-3 w-3" />
+                      <span>فتح المهمة المجدولة</span>
+                    </button>
+                  </div>
+                )}
+
                 {msg.telegramResult && (
                   <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1717,17 +2148,25 @@ export function AgentCommandHub({
               </div>
               <span className="font-mono text-[10px] text-slate-400 px-1">
                 {msg.timestamp}
-                {msg.sender === 'agent' && msg.id !== 'hub-welcome' && (
-                  <span
-                    className={`mr-2 font-sans font-semibold ${
-                      whatsAppServerReady ? 'text-emerald-700' : 'text-amber-700'
-                    }`}
-                  >
-                    {whatsAppServerReady
-                      ? `· أرسل الوكيل النتيجة تلقائياً لواتساب ${whatsAppConfig.phoneNumber} ✅`
-                      : '· محفوظ في سجل الواتساب (اربط بوابة الخادم للإرسال المباشر)'}
-                  </span>
-                )}
+                {msg.sender === 'agent' &&
+                  msg.id !== 'hub-welcome' &&
+                  Boolean(
+                    msg.createdTaskId ||
+                      msg.builtApp ||
+                      msg.videoStory ||
+                      msg.visionAnalysis ||
+                      (msg.sources && msg.sources.length > 0)
+                  ) && (
+                    <span
+                      className={`mr-2 font-sans font-semibold ${
+                        whatsAppServerReady ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {whatsAppServerReady
+                        ? `· أرسل الوكيل النتيجة تلقائياً لواتساب ${whatsAppConfig.phoneNumber} ✅`
+                        : '· محفوظ في سجل الواتساب (اربط بوابة الخادم للإرسال المباشر)'}
+                    </span>
+                  )}
               </span>
             </div>
           ))}

@@ -31,6 +31,7 @@ import {
 import { privateSecretaryService } from './services/privateSecretaryService';
 import type {
   AgentAlertNotification,
+  AgentDecisionChoice,
   AgentRule,
   AgentTask,
   BackgroundPendingAlert,
@@ -55,6 +56,8 @@ import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { AgentCompanionOverlay } from './components/common/AgentCompanionOverlay';
 import { FloatingAgentCallWindow } from './components/common/FloatingAgentCallWindow';
 import { InAppAgentAssistantSystem } from './components/common/InAppAgentAssistantSystem';
+import { MainControlAssistantStage } from './components/common/MainControlAssistantStage';
+import { FloatingLiveSpeechOverlay } from './components/common/FloatingLiveSpeechOverlay';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { ViewErrorBoundary } from './components/common/ViewErrorBoundary';
 import { ControlRoomWorkspace } from './components/workspace/ControlRoomWorkspace';
@@ -92,6 +95,11 @@ import {
   speakEgyptianVoice,
   stopAgentTtsPlayback,
 } from './services/geminiLiveAudioService';
+import {
+  syncOrderedCommandsWithTasks,
+  upsertTaskIntoOrderedCommands,
+} from './services/orderedCommandHistoryService';
+import { ExecutedCommandsView } from './components/workspace/ExecutedCommandsView';
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSectionId>('workspace');
@@ -345,7 +353,12 @@ export default function App() {
       }
 
       if (agentVoiceEnabledRef.current) {
-        void speakAgentTextViaGeminiTts(payload.egyptianMessage, true);
+        void speakAgentTextViaGeminiTts(
+          payload.egyptianMessage,
+          true,
+          'egyptian_female',
+          { priority: 'popup' }
+        );
       }
 
       if (options?.skipAutoWhatsApp) return;
@@ -749,6 +762,7 @@ export default function App() {
       setTasks((prev) => [newTask, ...prev]);
       setOpenTaskIds((prev) => [id, ...prev]);
       setActiveWindowTaskId(id);
+      upsertTaskIntoOrderedCommands(newTask, 'command_hub');
 
       if (!requiresDecision) {
         triggerAgentFloatingAlert(
@@ -767,6 +781,59 @@ export default function App() {
       return id;
     },
     [projects, agents, triggerAgentFloatingAlert]
+  );
+
+  const handleScheduleTaskFromChat = useCallback(
+    (
+      plan: ChatTaskPlanPayload,
+      originalPrompt: string,
+      scheduledDate: string,
+      scheduledTime: string
+    ): { taskId: string; scheduleId: string } => {
+      const chosenProject = projects[0];
+      const chosenAgent =
+        agents.find((a) =>
+          plan.agentSpecialty
+            ? a.specialty.includes(plan.agentSpecialty) || a.name.includes(plan.agentSpecialty)
+            : false
+        ) ?? agents[0];
+
+      const scheduleItem = workspaceService.createScheduledTask({
+        title: plan.title,
+        arabicPrompt: originalPrompt,
+        projectId: chosenProject?.id ?? 'proj-1',
+        projectName: chosenProject?.name ?? 'مساحة العمل',
+        agentId: chosenAgent?.id ?? 'agent-1',
+        agentName: chosenAgent?.name ?? 'الوكيل المنسّق',
+        recurrence: 'once',
+        date: scheduledDate,
+        time: scheduledTime,
+        timezone: 'Africa/Cairo',
+        enabled: true,
+      });
+      setScheduledTasks((prev) => [scheduleItem, ...prev]);
+
+      const scheduledTask = workspaceService.buildTaskFromDraft(
+        {
+          title: plan.title,
+          arabicPrompt: originalPrompt,
+          projectId: chosenProject?.id ?? 'proj-1',
+          agentId: chosenAgent?.id ?? 'agent-1',
+          executionMode: 'cloud_sandbox',
+          scheduleNow: true,
+          scheduledDate,
+          scheduledTime,
+          timezone: 'Africa/Cairo',
+        },
+        chosenProject,
+        chosenAgent
+      );
+      setTasks((prev) => [scheduledTask, ...prev]);
+      upsertTaskIntoOrderedCommands(scheduledTask, 'command_hub');
+      setNoticeBanner(`تمت جدولة المهمة "${plan.title}" ليوم ${scheduledDate} الساعة ${scheduledTime}.`);
+      return { taskId: scheduledTask.id, scheduleId: scheduleItem.id };
+    },
+    [projects, agents]
   );
 
   const handleBuildAppFromChat = useCallback(
@@ -899,6 +966,7 @@ export default function App() {
       setTasks((prev) => [newTask, ...prev]);
       setOpenTaskIds((prev) => [id, ...prev]);
       setActiveWindowTaskId(id);
+      upsertTaskIntoOrderedCommands(newTask, 'command_hub');
 
       triggerAgentFloatingAlert(
         {
@@ -1294,6 +1362,10 @@ export default function App() {
       // ignore storage error
     }
   }, [alwaysFloatingWindow]);
+
+  useEffect(() => {
+    syncOrderedCommandsWithTasks(tasks);
+  }, [tasks]);
 
   useEffect(() => {
     agentRulesService.saveAlertPreferences(alertPrefs);
@@ -1764,6 +1836,7 @@ export default function App() {
       : task;
 
     setTasks((prev) => [guardedTask, ...prev]);
+    upsertTaskIntoOrderedCommands(guardedTask, 'workspace_task');
 
     if (draft.scheduleNow) {
       const scheduleEntry = workspaceService.createScheduledTask({
@@ -2019,8 +2092,21 @@ export default function App() {
 
         <main
           data-app-main="true"
-          className="relative flex-1 px-2.5 sm:px-6 lg:px-7 pt-4 pb-24 lg:py-5 max-w-[1600px] w-full min-w-0 mx-auto space-y-4 overflow-x-clip"
+          className="relative flex-1 px-2 sm:px-6 lg:px-7 pt-2 pb-24 lg:py-4 max-w-[1600px] w-full min-w-0 mx-auto space-y-0 overflow-x-clip"
         >
+          {!isExternalAssistantMode && (
+            <MainControlAssistantStage
+              activeSection={activeSection}
+              activeTaskTitle={activeTask?.title}
+              onSelectSection={setActiveSection}
+              onOpenPhoneSurfacePiP={handleLaunchFloatingPiP}
+            />
+          )}
+
+          <div
+            data-foreground-sheet="true"
+            className="relative z-10 -mt-3 rounded-t-3xl border-t border-white/95 bg-[#f6f9ff]/95 backdrop-blur-xl pt-3 px-0.5 sm:px-1.5 shadow-[0_-14px_30px_-10px_rgba(15,23,42,0.14)] space-y-3.5"
+          >
           <InAppAgentAssistantSystem
             activeSection={activeSection}
             activeTask={activeTask}
@@ -2229,8 +2315,9 @@ export default function App() {
                 });
               }}
               onCreateTaskFromChat={handleCreateTaskFromChat}
+              onScheduleTaskFromChat={handleScheduleTaskFromChat}
               onBuildAppFromChat={handleBuildAppFromChat}
-              onTriggerDecisionAlert={(title, question, taskId) =>
+              onTriggerDecisionAlert={(title, question, taskId, choices) =>
                 triggerAgentFloatingAlert({
                   kind: 'agent_needs_user',
                   title,
@@ -2239,6 +2326,7 @@ export default function App() {
                   taskId,
                   requiresDecision: true,
                   decisionStatus: 'pending',
+                  choices,
                 })
               }
               onAutoSyncCommandResult={(payload: ChatCommandSyncPayload) => {
@@ -2267,6 +2355,20 @@ export default function App() {
               onOpenSiteInBrowser={handleBrowseAndOpenSite}
               onOpenCodeTab={() => setActiveSection('code')}
               onOpenTelegramStudio={() => setActiveSection('telegram_studio')}
+              onOpenExecutedCommands={() => setActiveSection('executed_commands')}
+            />
+          )}
+
+          {activeSection === 'executed_commands' && (
+            <ExecutedCommandsView
+              tasks={tasks}
+              onOpenTaskWindow={handleOpenTaskWindow}
+              onSelectSection={setActiveSection}
+              onOpenAssistantMessagesDrawer={() => {
+                window.dispatchEvent(
+                  new CustomEvent('madar-assistant-open-chat', { detail: { tab: 'voice' } })
+                );
+              }}
             />
           )}
 
@@ -2376,6 +2478,26 @@ export default function App() {
                     taskTitle: activeTask?.title,
                     requiresDecision: true,
                     decisionStatus: 'pending',
+                    choices: [
+                      {
+                        id: 'paid-yes',
+                        label: 'نعم — وافق على الاشتراك',
+                        tone: 'yes',
+                        actionKind: 'approve',
+                      },
+                      {
+                        id: 'paid-no',
+                        label: 'لا — ارفض وأوقف العملية',
+                        tone: 'no',
+                        actionKind: 'reject',
+                      },
+                      {
+                        id: 'paid-rules',
+                        label: 'فتح القواعد المالية',
+                        tone: 'neutral',
+                        actionKind: 'open_rules',
+                      },
+                    ],
                   });
                 } else {
                   triggerAgentFloatingAlert({
@@ -2722,6 +2844,7 @@ export default function App() {
             />
           )}
           </ViewErrorBoundary>
+          </div>
         </main>
       </div>
 
@@ -2859,6 +2982,75 @@ export default function App() {
           setFloatingAlert(null);
           setNoticeBanner('تم رفض الخطوة وإيقاف المهمة بأمان التزاماً بقواعدك المرجعية.');
         }}
+        onSelectDecisionChoice={(selectedAlert, choice) => {
+          if (choice.actionKind === 'open_rules') {
+            setFloatingAlert(null);
+            setActiveSection('rules');
+            return;
+          }
+          if (choice.actionKind === 'reject' || choice.tone === 'no') {
+            if (selectedAlert.taskId === 'phone-approval') {
+              handleRejectPhoneAction();
+              setFloatingAlert(null);
+              return;
+            }
+            if (selectedAlert.taskId) {
+              const nowTime = new Date().toTimeString().slice(0, 8);
+              setTasks((prev) =>
+                prev.map((t) =>
+                  t.id === selectedAlert.taskId
+                    ? {
+                        ...t,
+                        status: 'paused',
+                        terminalLogs: [
+                          ...t.terminalLogs,
+                          {
+                            id: `choice-rej-${Date.now()}`,
+                            timestamp: nowTime,
+                            level: 'warn',
+                            text: `اختار المستخدم من النافذة العائمة: ${choice.label}`,
+                          },
+                        ],
+                      }
+                    : t
+                )
+              );
+            }
+            setDemoPlaying(false);
+            setFloatingAlert(null);
+            setNoticeBanner(`تم تنفيذ اختيارك ("${choice.label}") وإيقاف الخطوة بأمان.`);
+            return;
+          }
+          if (selectedAlert.taskId === 'phone-approval') {
+            handleApprovePhoneAction();
+            setFloatingAlert(null);
+            return;
+          }
+          if (selectedAlert.taskId) {
+            const nowTime = new Date().toTimeString().slice(0, 8);
+            setTasks((prev) =>
+              prev.map((t) =>
+                t.id === selectedAlert.taskId
+                  ? {
+                      ...t,
+                      status: 'active',
+                      terminalLogs: [
+                        ...t.terminalLogs,
+                        {
+                          id: `choice-ok-${Date.now()}`,
+                          timestamp: nowTime,
+                          level: 'info',
+                          text: `اختار المستخدم من النافذة العائمة: ${choice.label}`,
+                        },
+                      ],
+                    }
+                  : t
+              )
+            );
+          }
+          setFloatingAlert(null);
+          setNoticeBanner(`تم تنفيذ اختيارك ("${choice.label}") واستئناف العمل.`);
+        }}
         onSendPhoneCommand={handleStartPhoneCommand}
         onOpenRulesPage={() => setActiveSection('rules')}
         onOpenSettings={() => setActiveSection('settings')}
@@ -2884,8 +3076,9 @@ export default function App() {
         onOpenNewTask={() => setNewTaskModalOpen(true)}
         onOpenTaskWindow={handleOpenTaskWindow}
         onCreateTaskFromChat={handleCreateTaskFromChat}
+        onScheduleTaskFromChat={handleScheduleTaskFromChat}
         onBuildAppFromChat={handleBuildAppFromChat}
-        onTriggerDecisionAlert={(title, question, taskId) =>
+        onTriggerDecisionAlert={(title, question, taskId, choices) =>
           triggerAgentFloatingAlert({
             kind: 'agent_needs_user',
             title,
@@ -2894,6 +3087,7 @@ export default function App() {
             taskId,
             requiresDecision: true,
             decisionStatus: 'pending',
+            choices,
           })
         }
         onAutoSyncCommandResult={(payload: ChatCommandSyncPayload) => {
@@ -2916,6 +3110,8 @@ export default function App() {
         onNavigateToStages={() => setActiveSection('stages')}
         onNavigateToSettings={() => setActiveSection('settings')}
       />
+
+      <FloatingLiveSpeechOverlay />
     </div>
   );
 }

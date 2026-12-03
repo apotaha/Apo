@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
                         permissionInspector = container.permissionInspector,
                         approvalEngine = container.approvalEngine,
                         auditLogStore = container.auditLogStore,
+                        persistentMemoryStore = container.persistentConversationMemoryStore,
                         killSwitchController = container.killSwitchController,
                         commandDispatcher = container.commandDispatcher,
                         safeAppLauncher = container.safeAppLauncher,

@@ -14,6 +14,8 @@ import com.alameed.agentworkspace.core.AppResult
 import com.alameed.agentworkspace.core.SystemMadarClock
 import com.alameed.agentworkspace.data.AuditLogStore
 import com.alameed.agentworkspace.data.DataStoreAuditLogStore
+import com.alameed.agentworkspace.memory.AndroidEncryptedFileVaultBackend
+import com.alameed.agentworkspace.memory.PersistentConversationMemoryStore
 import com.alameed.agentworkspace.network.AndroidNetworkConnectivityMonitor
 import com.alameed.agentworkspace.network.AndroidSyncClient
 import com.alameed.agentworkspace.network.CommandDeduplicator
@@ -50,6 +52,13 @@ class MadarAppContainer(app: Application) {
         context = app,
         cipherProvider = cipherProvider,
     )
+    val persistentConversationMemoryStore: PersistentConversationMemoryStore =
+        PersistentConversationMemoryStore(
+            backend = AndroidEncryptedFileVaultBackend(
+                appFilesDir = app.filesDir,
+                cipherProvider = cipherProvider,
+            ),
+        )
     val pairingRepository: PairingRepository = NetworkPairingRepository(
         sessionStore = sessionStore,
         clock = SystemMadarClock,

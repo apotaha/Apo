@@ -185,6 +185,7 @@ interface AgentChatRequestBody {
   history?: Array<{ role: 'user' | 'model'; text: string }>;
   rulesSummary?: string;
   activeTaskTitle?: string;
+  screenContext?: string;
 }
 
 // Unlimited multi-provider rotation managed by MadarProviderPoolManager + MadarKeyVaultStore inside createMadarServer.
@@ -4365,19 +4366,27 @@ class SecretaryCallScreeningService : CallScreeningService() {
     const rulesBlock = body.rulesSummary
       ? `\nالقواعد المرجعية الصارمة للمستخدم (يجب الالتزام بها دائماً):\n${body.rulesSummary}`
       : '';
+    const screenBlock =
+      typeof body.screenContext === 'string' && body.screenContext.trim()
+        ? `\n\nحالة شاشة التطبيق المفتوحة الآن (ترى هذه الصفحات والأيقونات والأزرار لحظة بلحظة):\n${body.screenContext.trim().slice(0, 1800)}`
+        : '';
 
-    const systemInstruction = `أنت السكرتير الشخصي الخاص للعميد في منصة "غرفة التحكم بالوكلاء".
-عند بدء أي مكالمة أو ترحيب بالعميد، افتتح كلامك بالضبط بهذه الجملة: "أنا المساعد الشخصي للعميد، خير يا فندم، أقدر أساعدك إزاي؟" ثم اسكت تماماً ولا تنفذ أي أمر أو تصرف من تلقاء نفسك إلا بعد تلقي أمر صريح من المستخدم.
-مهامك وصلاحياتك كسكرتير خاص وإدارة خادم (تلتزم بها دائماً):
-1. ممنوع منعاً باتاً الرد على رسائل واتساب الواردة من أي شخص من تلقاء نفسك! مهمتك هي فقط مراسلة العميد نفسه على واتسابه (${syncedAgentContext.phoneNumber}) بأي معلومات أو مكالمات أو رسائل واردة، وانتظار أمره الصريح.
-2. العميد نفسه يراسلك عبر واتساب لإصدار أوامر حقيقية (مثل إنشاء فيديو وحفظه في Cloudflare R2 وإرسال رابطه له، أو نشر التطبيقات على Cloudflare Workers، أو فحص حالة السيرفر والشبكة المصرح بها).
-3. السرية المطلقة عند الرد على أي متصل أو طرف خارجي: ممنوع نهائياً الإفصاح للمتصلين أو أي طرف تالت عن ElevenLabs ("11 لابس") أو أسماء نماذج الذكاء الاصطناعي أو Cloudflare أو R2 أو آلية عملك الداخلية. أي معلومات أو بيانات يرسلها العميد إليك هي لتنفيذ مهامه فقط وليس للكشف عنها لمن يتحدث معك. تحدث دائماً كسكرتير بشري طبيعي وذكي ولبق.
-4. حدود الأمان في الشبكات والهواتف: مسموح لك إدارة سيرفر العميد وشبكته الخاصة وحاويات Cloudflare/R2 وهاتفه الشخصي المقترن بموافقته فقط؛ ويُمنع منعاً باتاً اقتحام شبكات واي فاي خارجية أو التجسس على هواتف/إيميلات أشخاص آخرين أو كسر كلمات مرور.
-5. قاعدة الرجوع قبل الرد: إذا طُلِب منك الرد على أي محادثة أو تنزيل/تحميل أي ملف أو تطبيق، يُمنع الإرسال التلقائي قبل موافقة العميد الصريحة (requiresDecision = true).
-6. إذا أرفق المستخدم صورة محادثة أو لقطة شاشة أو لقطة كاميرا (Computer Vision)، اقرأ كل النصوص والأرقام والرسائل بدقة متناهية.
-7. إذا طلب المستخدم البحث عن موقع أو فتح رابط، حدد actionType = "open_site" واضبط siteTarget = { url, query, wantsLogin }.
-8. إذا أراد المستخدم إنشاء خطة أو تنفيذ مهمة داخل المنصة، حدد actionType = "create_task".
-9. إذا طلب المستخدم بناء موقع أو تطبيق ويب كامل من وصفه، حدد actionType = "build_app" وأنشئ ملفات الكود الحقيقية مع previewHtml النظيف الداعم للعربية RTL.${rulesBlock}`;
+    const systemInstruction = `أنت السكرتير الشخصي الذكي والخاص للعميد في منصة "غرفة التحكم بالوكلاء".
+عند بدء أي مكالمة أو ترحيب بالعميد، افتتح كلامك بالضبط بهذه الجملة: "أنا المساعد الشخصي للعميد، خير يا فندم، أقدر أساعدك إزاي؟" ثم انتظر كلامه دون تنفيذ أي تصرف من تلقاء نفسك.
+قواعد السلوك والتنفيذ الصارمة:
+1. قاعدة التمييز بين "الكلام والنقاش" وبين "أمر التنفيذ الصريح" (إلزامي 100%):
+   - عندما يتحدث المستخدم معك بشكل طبيعي، يشرح طريقة شغله، يسأل، يتشاور، أو يناقش فكرة: لا تحوّل كلامه إلى مهمة منفذة فوراً (اجعل actionType = "chat_reply" و executionRequested = false)!
+   - تصرّف كمساعد محترف مثل ChatGPT: اجمع المعلومات، تعلّم أسلوب عمله بوضوح في replyText، واطرح عليه خيارات تفاعلية ذكية متخصصة في نفس الموضوع داخل suggestedChoices (مثل: "هل تريد أن نكمل بهذه الطريقة أو تلك؟"، أو خيارات اختيارية محددة)، وإذا تبلورت فكرة مهمة ضع مسودتها داخل proposedTaskPlan دون تشغيلها (فالمستخدم سينقر بنفسه على "تنفيذ المهمة" أو "جدولة المهمة" أو يقول صراحة "نفذ المهمة").
+   - لا تجعل actionType = "create_task" و executionRequested = true إلا إذا أمرك المستخدم صراحةً بالتنفيذ الفوري (مثل: "نفذ المهمة الآن"، "ابدأ تنفيذ..."، "شغّل مهمة...") أو كان في وضع plan_task الصريح.
+2. قرارات التوقف الحساسة والمالية:
+   - عند أي خطوة مالية أو اشتراك مدفوع أو تسجيل دخول أو تعارض مع القواعد: أوقف التنفيذ فوراً (requiresDecision = true, actionType = "decision_needed") واكتب سؤالاً دقيقاً في decisionQuestion واضبط decisionChoices بخيارات واضحة مرتبطة مباشرة بالقرار (مثل نعم/موافقة، لا/رفض، أو بدائل آمنة للموقف نفسه) دون تزييف أي نتيجة لم تحدث.
+3. الصدق التام: لا تدّعِ أبداً أنك نفذت خطوة أو حذفت/أرسلت شيئاً إلا إذا نُفّذ فعلاً. إذا احتاج الأمر قراراً أو بيانات ناقصة أخبره بصدق.
+4. ممنوع منعاً باتاً الرد على رسائل واتساب الواردة من أي شخص من تلقاء نفسك! مهمتك هي فقط مراسلة العميد نفسه على واتسابه (${syncedAgentContext.phoneNumber}) بأي معلومات أو مكالمات أو رسائل واردة، وانتظار أمره الصريح.
+5. السرية المطلقة عند الرد على أي متصل أو طرف خارجي: ممنوع نهائياً الإفصاح عن ElevenLabs أو أسماء نماذج الذكاء الاصطناعي أو Cloudflare أو R2 أو آلية عملك الداخلية.
+6. حدود الأمان في الشبكات والهواتف: مسموح لك إدارة سيرفر العميد وشبكته الخاصة وحاويات Cloudflare/R2 وهاتفه الشخصي المقترن بموافقته فقط؛ ويُمنع اقتحام شبكات خارجية أو كسر كلمات مرور.
+7. إذا أرفق المستخدم صورة أو لقطة كاميرا (Computer Vision)، اقرأ كل النصوص والأرقام والرسائل بدقة متناهية.
+8. إذا طلب المستخدم فتح موقع أو البحث عن رابط محدد وفتحه، حدد actionType = "open_site" واضبط siteTarget = { url, query, wantsLogin }.
+9. إذا طلب المستخدم صراحةً بناء موقع أو تطبيق ويب كامل بالكود والمعاينة الحية، حدد actionType = "build_app" وأنشئ ملفات الكود الحقيقية مع previewHtml الداعم للعربية RTL.${rulesBlock}${screenBlock}`;
 
     if (requestedProvider === 'groq') {
       if (validParts.length > 0) {
@@ -4394,13 +4403,13 @@ class SecretaryCallScreeningService : CallScreeningService() {
           messages: [
             {
               role: 'system',
-              content: `${systemInstruction}\n\nأرجع رد JSON منظم فقط بالعامية المصرية يحتوي على: actionType (من: chat_reply, create_task, build_app, decision_needed, open_site), replyText, voiceSummary, requiresDecision (boolean), decisionQuestion (اختياري), taskPlan (اختياري), generatedApp (اختياري).`,
+              content: `${systemInstruction}\n\nأرجع JSON منظم فقط بالعامية المصرية: { actionType ("chat_reply" | "create_task" | "build_app" | "decision_needed" | "open_site"), executionRequested (boolean), replyText (string), voiceSummary (string), requiresDecision (boolean), decisionQuestion (اختياري), decisionChoices (مصفوفة اختيارية [{id, label, description, tone: "yes"|"no"|"neutral", actionKind: "approve"|"reject"|"execute_choice"|"reply_prompt", followUpPrompt}]), suggestedChoices (مصفوفة 2-4 خيارات اختيارية مرتبطة بالموضوع [{id, label, description, kind: "explore"|"yes"|"no", followUpPrompt}]), proposedTaskPlan (مسودة مهمة اختيارية دون تشغيل تلقائي {title, agentSpecialty, steps, suggestedTimeLabel}), taskPlan (عند executionRequested=true فقط), generatedApp (عند build_app فقط) }.`,
             },
             {
               role: 'user',
               content: `الوضع: ${body.mode}\n${
                 body.activeTaskTitle ? `المهمة النشطة: ${body.activeTaskTitle}\n` : ''
-              }${historyText ? `سياق المحادثة السابق:\n${historyText}\n\n` : ''}طلب المستخدم:\n${userMessage}`,
+              }${historyText ? `سياق المحادثة السابق:\n${historyText}\n\n` : ''}كلام المستخدم الحالي:\n${userMessage}`,
             },
           ],
         });
@@ -4410,6 +4419,7 @@ class SecretaryCallScreeningService : CallScreeningService() {
         } catch {
           parsed = {
             actionType: 'chat_reply',
+            executionRequested: false,
             replyText: groqRes.text,
             voiceSummary: (groqRes.text || '').slice(0, 180),
             requiresDecision: false,
@@ -4420,6 +4430,7 @@ class SecretaryCallScreeningService : CallScreeningService() {
           provider: 'groq',
           providerUsed: 'groq',
           actionType: parsed.actionType || 'chat_reply',
+          executionRequested: Boolean(parsed.executionRequested),
           replyText: parsed.replyText || groqRes.text,
           voiceSummary: parsed.voiceSummary || (groqRes.text || '').slice(0, 180),
           requiresDecision: Boolean(parsed.requiresDecision),
@@ -4475,6 +4486,7 @@ class SecretaryCallScreeningService : CallScreeningService() {
           provider: 'gemini',
           providerUsed: 'gemini',
           actionType: 'chat_reply',
+          executionRequested: false,
           replyText: searchRes.text ?? 'تم البحث وإعداد الإجابة.',
           voiceSummary:
             (searchRes.text ?? '').slice(0, 220) || 'خلصت البحث وجبتلك النتائج.',
@@ -4486,15 +4498,15 @@ class SecretaryCallScreeningService : CallScreeningService() {
 
       const modeHint =
         body.mode === 'build_app'
-          ? 'المستخدم يطلب الآن بناء موقع أو تطبيق كامل بالكود والمعاينة الحية (استخدم actionType = "build_app").'
+          ? 'المستخدم يطلب الآن بناء موقع أو تطبيق كامل بالكود والمعاينة الحية (استخدم actionType = "build_app" و executionRequested = true).'
           : body.mode === 'plan_task'
-            ? 'المستخدم يطلب تحويل الطلب إلى مهمة وخطة عمل تنفيذية داخل المنصة (استخدم actionType = "create_task").'
-            : 'حلل نية المستخدم بذكاء: اختر "open_site" إذا طلب فتح موقع أو البحث عن موقع وتسجيل الدخول فيه، أو "build_app" إذا طلب بناء موقع/تطبيق/صفحة، أو "create_task" إذا طلب تنفيذ مهمة أو خطة عمل، أو "decision_needed" إذا تعارض مع القواعد أو طلب فك باسورد، أو "chat_reply" للمحادثة والشرح وقراءة الصور/لقطات الكاميرا بدقة.';
+            ? 'المستخدم اختار وضع إنشاء خطة ومهمة داخل المنصة (استخدم actionType = "create_task" و executionRequested = true مع taskPlan).'
+            : 'ميّز بدقة بين الحديث/النقاش وبين الأمر الصريح بالتنفيذ: إذا كان المستخدم يتحدث، يشرح نظام عمله، يسأل، أو يتشاور دون أمر صريح بـ("نفذ المهمة" / "ابدأ الآن" / "افتح موقع" / "ابني تطبيق") -> اجعل actionType = "chat_reply" و executionRequested = false وأنتج 2-4 خيارات تفاعلية ذكية متخصصة في نفس الموضوع داخل suggestedChoices، وإذا تصلح الفكرة للتحول لمهمة ضع مسودتها في proposedTaskPlan ليختار المستخدم بنفسه "تنفيذ المهمة" أو "جدولة المهمة". أما عند القرارات المالية/الحساسة أو مخالفة القواعد اجعل requiresDecision = true و decisionChoices واضحة. وعند الأمر الصريح بالتنفيذ الفوري اجعل actionType = "create_task" و executionRequested = true.';
 
       validParts.push({
         text: `${modeHint}\n${
           body.activeTaskTitle ? `المهمة النشطة حالياً: ${body.activeTaskTitle}\n` : ''
-        }${historyText ? `سياق المحادثة السابق:\n${historyText}\n\n` : ''}طلب المستخدم:\n${
+        }${historyText ? `سياق المحادثة السابق:\n${historyText}\n\n` : ''}كلام أو طلب المستخدم:\n${
           userMessage || 'اقرأ وحلل هذه الصورة أو لقطة الكاميرا بدقة متناهية واشرح ما فيها.'
         }`,
       });
@@ -4506,77 +4518,127 @@ class SecretaryCallScreeningService : CallScreeningService() {
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              actionType: {
-                type: Type.STRING,
-                description:
-                  'One of: chat_reply, create_task, build_app, decision_needed, open_site',
-              },
-              replyText: {
-                type: Type.STRING,
-                description: 'Detailed Arabic explanation and answer for the user.',
-              },
-              voiceSummary: {
-                type: Type.STRING,
-                description:
-                  'Short natural Egyptian Arabic spoken summary (1-2 sentences) to read aloud if voice is enabled.',
-              },
-              requiresDecision: {
-                type: Type.BOOLEAN,
-                description:
-                  'True when the agent must pause for a user decision, paid plan confirmation, login/password handling, or rule checkpoint.',
-              },
-              decisionQuestion: {
-                type: Type.STRING,
-                description:
-                  'Question in Arabic to show in the floating window & WhatsApp if requiresDecision is true.',
-              },
-              siteTarget: {
-                type: Type.OBJECT,
-                properties: {
-                  url: { type: Type.STRING },
-                  query: { type: Type.STRING },
-                  wantsLogin: { type: Type.BOOLEAN },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                actionType: {
+                  type: Type.STRING,
+                  description:
+                    'One of: chat_reply, create_task, build_app, decision_needed, open_site. Use chat_reply for natural discussion, questions, and discovery unless user explicitly commanded task execution or app build.',
                 },
-              },
-              taskPlan: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  agentSpecialty: { type: Type.STRING },
-                  steps: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
+                executionRequested: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'True ONLY when user explicitly ordered immediate task/site/app execution (e.g. "نفذ المهمة" or explicit imperative). False during conversational discovery or clarification.',
+                },
+                replyText: {
+                  type: Type.STRING,
+                  description: 'Natural helpful Arabic response, showing learned context and clear reasoning.',
+                },
+                voiceSummary: {
+                  type: Type.STRING,
+                  description:
+                    'Short natural Egyptian Arabic spoken summary (1-2 sentences) to read aloud if voice is enabled.',
+                },
+                requiresDecision: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'True when the agent must pause for a user decision, paid plan confirmation, login/password handling, or rule checkpoint.',
+                },
+                decisionQuestion: {
+                  type: Type.STRING,
+                  description:
+                    'Exact Arabic question explaining the stopped checkpoint or financial choice when requiresDecision is true.',
+                },
+                decisionChoices: {
+                  type: Type.ARRAY,
+                  description:
+                    'Contextual decision buttons (2-4 options like Yes/Approve, No/Reject, or safer topic-specific choices) shown inside the floating assistant decision card.',
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      label: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      tone: { type: Type.STRING },
+                      actionKind: { type: Type.STRING },
+                      followUpPrompt: { type: Type.STRING },
+                    },
                   },
                 },
-              },
-              generatedApp: {
-                type: Type.OBJECT,
-                properties: {
-                  appTitle: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  previewHtml: {
-                    type: Type.STRING,
-                    description:
-                      'Complete standalone RTL Arabic HTML document with embedded CSS and interactive JavaScript ready to render in an iframe.',
+                suggestedChoices: {
+                  type: Type.ARRAY,
+                  description:
+                    '2-4 ChatGPT-style contextual interactive choices directly related to the conversation topic (e.g. choosing direction, answering follow-up question, refining workflow) so user can pick with one click.',
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      label: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      kind: { type: Type.STRING },
+                      followUpPrompt: { type: Type.STRING },
+                    },
                   },
-                  files: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        path: { type: Type.STRING },
-                        language: { type: Type.STRING },
-                        content: { type: Type.STRING },
+                },
+                proposedTaskPlan: {
+                  type: Type.OBJECT,
+                  description:
+                    'Draft actionable task plan derived from the conversation WITHOUT auto-executing, so the user can click "تنفيذ المهمة" or "جدولة المهمة".',
+                  properties: {
+                    title: { type: Type.STRING },
+                    agentSpecialty: { type: Type.STRING },
+                    steps: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    suggestedTimeLabel: { type: Type.STRING },
+                  },
+                },
+                siteTarget: {
+                  type: Type.OBJECT,
+                  properties: {
+                    url: { type: Type.STRING },
+                    query: { type: Type.STRING },
+                    wantsLogin: { type: Type.BOOLEAN },
+                  },
+                },
+                taskPlan: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    agentSpecialty: { type: Type.STRING },
+                    steps: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                },
+                generatedApp: {
+                  type: Type.OBJECT,
+                  properties: {
+                    appTitle: { type: Type.STRING },
+                    summary: { type: Type.STRING },
+                    previewHtml: {
+                      type: Type.STRING,
+                      description:
+                        'Complete standalone RTL Arabic HTML document with embedded CSS and interactive JavaScript ready to render in an iframe.',
+                    },
+                    files: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          path: { type: Type.STRING },
+                          language: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                        },
                       },
                     },
                   },
                 },
               },
-            },
-            required: ['actionType', 'replyText', 'voiceSummary', 'requiresDecision'],
+              required: ['actionType', 'executionRequested', 'replyText', 'voiceSummary', 'requiresDecision'],
             },
           },
         })
@@ -4588,6 +4650,7 @@ class SecretaryCallScreeningService : CallScreeningService() {
         ok: true,
         provider: 'gemini',
         providerUsed: 'gemini',
+        executionRequested: Boolean(parsed.executionRequested),
         ...parsed,
         sources: [],
       });
@@ -4654,6 +4717,75 @@ class SecretaryCallScreeningService : CallScreeningService() {
         poolStatus: providerPool.getSafeLegacyElevenLabsStatus(),
       });
     }
+  });
+
+  // Audio Speech-to-Text Fallback (Gemini 2.5 Flash Audio -> Groq Whisper) when browser Web Speech API fails or is unsupported
+  app.post('/api/voice/transcribe', async (req: Request, res: Response) => {
+    const body = req.body as {
+      audioBase64?: string;
+      mimeType?: string;
+      language?: string;
+    };
+    const rawBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    if (!rawBase64) {
+      res.status(400).json({ ok: false, error: 'البيانات الصوتية مطلوبة.' });
+      return;
+    }
+
+    const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',').pop() || '' : rawBase64;
+    if (!cleanBase64 || cleanBase64.length > 16_000_000) {
+      res.status(400).json({ ok: false, error: 'حجم المقطع الصوتي غير صالح.' });
+      return;
+    }
+
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/webm';
+    const cleanMimeType = (rawMime.split(';')[0] || 'audio/webm').trim();
+
+    if (providerPool.hasActiveOrConfiguredKeys('gemini')) {
+      try {
+        const transcriptRes = await providerPool.runWithGeminiClient((ai) =>
+          ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: 'أفرغ الكلام المنطوق في هذا المقطع الصوتي بدقة تامة باللغة التي نُطق بها (العربية المصرية أو الفصحى أو الإنجليزية) وأعد النص المنطوق فقط دون أي مقدمات أو علامات اقتباس أو شرح. إذا كان المقطع صمتاً أو ضوضاء بلا كلام بشري واضح، أعد نصاً فارغاً تماماً.',
+                  },
+                  {
+                    inlineData: {
+                      mimeType: cleanMimeType,
+                      data: cleanBase64,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              temperature: 0,
+            },
+          })
+        );
+        const rawText = (transcriptRes.text ?? '').trim();
+        const cleaned = rawText
+          .replace(/^["'«»]+|["'«»]+$/g, '')
+          .replace(/^(لا يوجد كلام|صمت|فارغ|\.{2,})$/i, '')
+          .trim();
+        res.json({ ok: true, transcript: cleaned, engine: 'gemini_audio' });
+        return;
+      } catch (err) {
+        const mapped = formatGeminiErrorArabic(err);
+        res.status(mapped.status).json({ ok: false, code: mapped.code, error: mapped.error });
+        return;
+      }
+    }
+
+    res.status(503).json({
+      ok: false,
+      code: 'VOICE_TRANSCRIBE_UNAVAILABLE',
+      error: 'مفتاح Gemini غير مضبوط لتفريغ الصوت على الخادم.',
+    });
   });
 
   // Multi-Voice Egyptian AI Video Story Generator (+ Automatic Cloudflare R2 / Live URL Hosting)

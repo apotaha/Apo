@@ -103,6 +103,32 @@ class AndroidControlActionExecutor(
                 AccessibilityRuntimeBridge.performSafeScrollForward()
             }
 
+            "accessibility_scroll_back" -> {
+                AccessibilityRuntimeBridge.performSafeScrollBackward()
+            }
+
+            "accessibility_back" -> {
+                AccessibilityRuntimeBridge.performNavigateBack()
+            }
+
+            "accessibility_home" -> {
+                AccessibilityRuntimeBridge.performNavigateHome()
+            }
+
+            "accessibility_recents" -> {
+                AccessibilityRuntimeBridge.performOpenRecents()
+            }
+
+            "accessibility_notifications" -> {
+                AccessibilityRuntimeBridge.performOpenNotifications()
+            }
+
+            "accessibility_tap_xy" -> {
+                val x = request.parameters["xPercent"]?.toFloatOrNull() ?: 50f
+                val y = request.parameters["yPercent"]?.toFloatOrNull() ?: 50f
+                AccessibilityRuntimeBridge.performSafeTapAtPercent(x, y)
+            }
+
             "read_notifications" -> {
                 val st = notificationControlCenter.state.value
                 if (!st.listenerEnabledByUser) {

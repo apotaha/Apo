@@ -180,6 +180,43 @@
   transform-origin: center;
 }
 
+@keyframes madar-neon-yellow-breathe {
+  0%, 100% {
+    box-shadow:
+      0 0 18px rgba(250, 204, 21, 0.55),
+      0 0 38px -6px rgba(250, 204, 21, 0.35),
+      0 18px 42px -12px rgba(2, 6, 23, 0.85),
+      0 6px 0 #713f12,
+      inset 0 0 14px rgba(253, 224, 71, 0.25);
+  }
+  50% {
+    box-shadow:
+      0 0 28px rgba(253, 224, 71, 0.85),
+      0 0 54px -4px rgba(250, 204, 21, 0.55),
+      0 22px 48px -10px rgba(2, 6, 23, 0.9),
+      0 6px 0 #854d0e,
+      inset 0 0 20px rgba(254, 240, 138, 0.4);
+  }
+}
+
+.madar-3d-neon-frame {
+  border: 2px solid rgba(253, 224, 71, 0.95);
+  animation: madar-neon-yellow-breathe 2.6s ease-in-out infinite;
+}
+
+.madar-speech-blue-yellow-text {
+  font-family: "IBM Plex Sans Arabic", "Cairo", system-ui, -apple-system, sans-serif;
+  color: #ffffff;
+  -webkit-text-fill-color: #ffffff;
+  -webkit-text-stroke-color: #facc15;
+  -webkit-text-stroke-width: clamp(1.8px, 0.11em, 4.5px);
+  paint-order: stroke fill;
+  text-shadow:
+    0 0 10px rgba(250, 204, 21, 0.45),
+    0 2px 6px rgba(2, 6, 23, 0.9);
+  filter: drop-shadow(0 2px 4px rgba(2, 6, 23, 0.78));
+}
+
 /* Crisp light scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

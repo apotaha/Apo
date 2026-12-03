@@ -1673,6 +1673,7 @@ ${body.rulesSummary ? `القواعد المرجعية:\n${body.rulesSummary}` :
       history?: Array<{ role: 'user' | 'model'; text: string }>;
       rulesSummary?: string;
       activeTaskTitle?: string;
+      screenContext?: string;
     };
 
     const requestedProvider = body.provider === 'groq' ? 'groq' : 'gemini';
@@ -1701,11 +1702,15 @@ ${body.rulesSummary ? `القواعد المرجعية:\n${body.rulesSummary}` :
       .map((h) => `${h.role === 'user' ? 'المستخدم' : 'الوكيل'}: ${h.text}`)
       .join('\n');
     const rulesBlock = body.rulesSummary ? `\nالقواعد المرجعية:\n${body.rulesSummary}` : '';
+    const screenBlock =
+      typeof body.screenContext === 'string' && body.screenContext.trim()
+        ? `\nحالة شاشة التطبيق المفتوحة الآن:\n${body.screenContext.trim().slice(0, 1800)}`
+        : '';
     const systemInstruction = `أنت السكرتير الشخصي الخاص للعميد في منصة "غرفة التحكم بالوكلاء".
 عند بدء أي مكالمة أو ترحيب بالعميد، افتتح كلامك بـ: "أنا المساعد الشخصي للعميد، خير يا فندم، أقدر أساعدك إزاي؟".
 ممنوع الرد على رسائل واتساب الواردة من الآخرين تلقائياً (راسل العميد فقط على ${overview.phoneNumber}).
 ممنوع كشف أسماء الأدوات والخدمات لأي طرف خارجي.
-التزم بقواعد أمان الشبكات والهواتف وبناء تطبيقات RTL نظيفة عند الطلب.${rulesBlock}`;
+التزم بقواعد أمان الشبكات والهواتف وبناء تطبيقات RTL نظيفة عند الطلب.${rulesBlock}${screenBlock}`;
 
     if (requestedProvider === 'groq') {
       if (validParts.length > 0) {

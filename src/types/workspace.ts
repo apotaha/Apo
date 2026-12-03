@@ -21,6 +21,7 @@ export type NavSectionId =
   | 'api_keys'
   | 'cloud_infra'
   | 'github_openclaw'
+  | 'executed_commands'
   | 'settings';
 
 export type TaskStatus = 'active' | 'completed' | 'scheduled' | 'paused' | 'failed';
@@ -326,6 +327,23 @@ export interface AgentRule {
 
 export type AlertSoundPreset = 'crystal_chime' | 'executive_pulse' | 'warm_beacon';
 
+export interface AgentDecisionChoice {
+  id: string;
+  label: string;
+  description?: string;
+  tone?: 'yes' | 'no' | 'neutral';
+  actionKind?: 'approve' | 'reject' | 'execute_choice' | 'open_rules' | 'reply_prompt';
+  followUpPrompt?: string;
+}
+
+export interface SuggestedChatChoice {
+  id: string;
+  label: string;
+  description?: string;
+  kind?: 'explore' | 'yes' | 'no' | 'execute_now' | 'schedule';
+  followUpPrompt?: string;
+}
+
 export interface AgentAlertNotification {
   id: string;
   kind: 'task_completed' | 'agent_needs_user' | 'rule_checkpoint';
@@ -339,6 +357,7 @@ export interface AgentAlertNotification {
   timestamp: string;
   requiresDecision: boolean;
   decisionStatus?: 'pending' | 'approved' | 'rejected';
+  choices?: AgentDecisionChoice[];
 }
 
 export interface WhatsAppConfig {

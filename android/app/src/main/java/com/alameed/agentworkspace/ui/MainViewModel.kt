@@ -2,6 +2,7 @@ package com.alameed.agentworkspace.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -33,6 +34,8 @@ import com.alameed.agentworkspace.data.AuditDecisionEntry
 import com.alameed.agentworkspace.data.AuditExecutionState
 import com.alameed.agentworkspace.data.AuditLogStore
 import com.alameed.agentworkspace.data.AuditUserDecision
+import com.alameed.agentworkspace.memory.MemoryVaultState
+import com.alameed.agentworkspace.memory.PersistentConversationMemoryStore
 import com.alameed.agentworkspace.network.AndroidSyncClient
 import com.alameed.agentworkspace.network.LiveSocketState
 import com.alameed.agentworkspace.network.LiveSocketUiState
@@ -47,7 +50,9 @@ import com.alameed.agentworkspace.network.WorkspaceOverviewResponse
 import com.alameed.agentworkspace.network.WorkspaceRepository
 import com.alameed.agentworkspace.permissions.AndroidSystemPermissionBridge
 import com.alameed.agentworkspace.permissions.PermissionInspectionResult
+import com.alameed.agentworkspace.permissions.PermissionTarget
 import com.alameed.agentworkspace.permissions.RealPermissionInspector
+import com.alameed.agentworkspace.permissions.RealPermissionStatus
 import com.alameed.agentworkspace.security.audit.DeviceSecurityAuditReport
 import com.alameed.agentworkspace.security.audit.DeviceSecurityAuditor
 import com.alameed.agentworkspace.session.ConnectionHealthStatus
@@ -107,6 +112,7 @@ class MainViewModel(
     private val permissionInspector: RealPermissionInspector,
     private val approvalEngine: MadarPermissionApprovalEngine,
     private val auditLogStore: AuditLogStore,
+    private val persistentMemoryStore: PersistentConversationMemoryStore,
     private val killSwitchController: KillSwitchController,
     private val commandDispatcher: AgentCommandDispatcher,
     private val safeAppLauncher: SafeAppLauncher,
@@ -123,6 +129,8 @@ class MainViewModel(
     val auditEntries: StateFlow<List<AuditDecisionEntry>> = auditLogStore.entriesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val memoryVaultState: StateFlow<MemoryVaultState> = persistentMemoryStore.state
+
     val killSwitchState: StateFlow<KillSwitchState> = killSwitchController.state
     val dispatcherState: StateFlow<CommandDispatcherUiState> = commandDispatcher.state
     val voiceState: StateFlow<VoiceCommandUiState> = voiceCommandManager.state
@@ -137,6 +145,9 @@ class MainViewModel(
         refreshSafRoots()
         refreshLaunchableApps()
         loadInitialSession()
+        viewModelScope.launch {
+            persistentMemoryStore.loadOrRefreshState()
+        }
         viewModelScope.launch {
             latestSecurityReportFlow.collect { report ->
                 if (report != null) {
@@ -346,6 +357,19 @@ class MainViewModel(
         refreshPermissions()
         refreshSafRoots()
         refreshLaunchableApps()
+        tryAutoStartAssistantFeatures()
+    }
+
+    fun tryAutoStartAssistantFeatures() {
+        if (killSwitchController.isActive) return
+        val micGranted = permissionInspector.inspect(PermissionTarget.RUNTIME_MICROPHONE).status ==
+            RealPermissionStatus.GRANTED
+        if (micGranted && !voiceState.value.isMuted) {
+            startAlwaysOnVoiceListening()
+        }
+        if (Settings.canDrawOverlays(application) && !overlayState.value.isServiceRunning) {
+            FloatingAssistantController.start(application)
+        }
     }
 
     fun markRuntimePermissionAsked(permissionConstant: String) {
@@ -486,9 +510,23 @@ class MainViewModel(
                     chatMessages = curr.chatMessages + listOf(pendingUser, runningAssistant),
                 )
             }
+            persistentMemoryStore.appendConversationRecord(
+                role = "user",
+                content = text,
+                source = "agent_chat",
+                topicTag = provider,
+            )
             when (val res = workspaceRepository.sendChatMessage(text, provider)) {
                 is AppResult.Success -> {
                     val payload = res.data
+                    payload.assistantMessage?.content?.let { assistantText ->
+                        persistentMemoryStore.appendConversationRecord(
+                            role = "assistant",
+                            content = assistantText,
+                            source = "agent_chat",
+                            topicTag = provider,
+                        )
+                    }
                     _uiState.update { curr ->
                         val withoutTemp = curr.chatMessages.filterNot {
                             it.id == tempUserId || it.id == tempAssistantId
@@ -552,11 +590,75 @@ class MainViewModel(
         if (clean.isEmpty()) return
         if (source == "app") _uiState.update { it.copy(commandInput = "") }
         viewModelScope.launch {
+            persistentMemoryStore.appendConversationRecord(
+                role = "user",
+                content = clean,
+                source = source,
+                topicTag = "control_command",
+            )
             commandDispatcher.submitCommand(
                 rawCommandText = clean,
                 source = source,
                 useServerAnalyzerIfPaired = _uiState.value.activeSession != null,
             )
+        }
+    }
+
+    fun refreshPersistentMemoryVault() {
+        viewModelScope.launch {
+            persistentMemoryStore.loadOrRefreshState()
+        }
+    }
+
+    fun setMemoryQuotaGb(gb: Float) {
+        viewModelScope.launch {
+            persistentMemoryStore.setQuotaGigabytes(gb)
+        }
+    }
+
+    fun deleteMemoryEntry(entryId: String) {
+        viewModelScope.launch {
+            persistentMemoryStore.deleteEntry(entryId)
+        }
+    }
+
+    fun trimOldestPersistentMemory(percent: Int = 25) {
+        viewModelScope.launch {
+            val removed = persistentMemoryStore.evictOldestPercent(percent)
+            if (removed > 0) {
+                auditLogStore.recordDecision(
+                    AuditDecisionEntry(
+                        operationId = "mem_trim_${System.currentTimeMillis()}",
+                        operationType = "memory_vault_trim",
+                        requestedAtMs = System.currentTimeMillis(),
+                        decision = AuditUserDecision.APPROVED,
+                        decidedAtMs = System.currentTimeMillis(),
+                        executionStatus = AuditExecutionState.EXECUTED_SUCCESS,
+                        fingerprintPrefix = "trim_$removed",
+                        summaryArabic = "فرّغ المستخدم يدوياً أقدم $removed سجل من الذاكرة الدائمة.",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun wipeAllPersistentMemoryConfirmedByUser() {
+        viewModelScope.launch {
+            val wiped = persistentMemoryStore.wipeAllMemory(confirmedByUser = true)
+            if (wiped) {
+                auditLogStore.recordDecision(
+                    AuditDecisionEntry(
+                        operationId = "mem_wipe_${System.currentTimeMillis()}",
+                        operationType = "memory_vault_wipe_all",
+                        requestedAtMs = System.currentTimeMillis(),
+                        decision = AuditUserDecision.APPROVED,
+                        decidedAtMs = System.currentTimeMillis(),
+                        executionStatus = AuditExecutionState.EXECUTED_SUCCESS,
+                        fingerprintPrefix = "manual_wipe",
+                        summaryArabic = "مسح المستخدم يدوياً جميع محادثات الذاكرة الدائمة بعد تأكيد صريح.",
+                    ),
+                )
+            }
         }
     }
 
@@ -592,6 +694,18 @@ class MainViewModel(
                     _uiState.update { it.copy(accessibilityElements = bridgeRes.data) }
                 }
             }
+        }
+    }
+
+    fun startAlwaysOnVoiceListening() {
+        voiceCommandManager.startAlwaysOnListening { transcript ->
+            submitControlCommand(rawCommand = transcript, source = "voice")
+        }
+    }
+
+    fun toggleVoiceMute() {
+        voiceCommandManager.toggleMute { transcript ->
+            submitControlCommand(rawCommand = transcript, source = "voice")
         }
     }
 
@@ -891,6 +1005,7 @@ class MainViewModel(
         private val permissionInspector: RealPermissionInspector,
         private val approvalEngine: MadarPermissionApprovalEngine,
         private val auditLogStore: AuditLogStore,
+        private val persistentMemoryStore: PersistentConversationMemoryStore,
         private val killSwitchController: KillSwitchController,
         private val commandDispatcher: AgentCommandDispatcher,
         private val safeAppLauncher: SafeAppLauncher,
@@ -913,6 +1028,7 @@ class MainViewModel(
                 permissionInspector = permissionInspector,
                 approvalEngine = approvalEngine,
                 auditLogStore = auditLogStore,
+                persistentMemoryStore = persistentMemoryStore,
                 killSwitchController = killSwitchController,
                 commandDispatcher = commandDispatcher,
                 safeAppLauncher = safeAppLauncher,

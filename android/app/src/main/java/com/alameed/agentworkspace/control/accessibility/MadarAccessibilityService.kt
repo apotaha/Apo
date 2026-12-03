@@ -91,6 +91,57 @@ object AccessibilityRuntimeBridge {
         return if (ok) AppResult.Success("تم تنفيذ الرجوع للخلف بأمان.")
         else AppResult.Failure("تعذر تنفيذ إجراء الرجوع في النافذة الحالية.", "BACK_FAILED")
     }
+
+    fun performNavigateHome(): AppResult<String> {
+        val svc = serviceRef?.get()
+            ?: return AppResult.Failure("خدمة إمكانية الوصول غير مفعّلة.", "ACCESSIBILITY_NOT_BOUND")
+        if (svc.isKillSwitchActive()) {
+            return AppResult.Failure("رُفض الانتقال للشاشة الرئيسية لأن Kill Switch مفعّل.", "KILL_SWITCH_ACTIVE")
+        }
+        val ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        return if (ok) AppResult.Success("تم الانتقال إلى الشاشة الرئيسية للهاتف بأمان.")
+        else AppResult.Failure("تعذر فتح الشاشة الرئيسية حالياً.", "HOME_FAILED")
+    }
+
+    fun performOpenRecents(): AppResult<String> {
+        val svc = serviceRef?.get()
+            ?: return AppResult.Failure("خدمة إمكانية الوصول غير مفعّلة.", "ACCESSIBILITY_NOT_BOUND")
+        if (svc.isKillSwitchActive()) {
+            return AppResult.Failure("رُفض عرض التطبيقات المفتوحة لأن Kill Switch مفعّل.", "KILL_SWITCH_ACTIVE")
+        }
+        val ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        return if (ok) AppResult.Success("تم فتح قائمة التطبيقات المفتوحة بنجاح.")
+        else AppResult.Failure("تعذر فتح التطبيقات المفتوحة حالياً.", "RECENTS_FAILED")
+    }
+
+    fun performOpenNotifications(): AppResult<String> {
+        val svc = serviceRef?.get()
+            ?: return AppResult.Failure("خدمة إمكانية الوصول غير مفعّلة.", "ACCESSIBILITY_NOT_BOUND")
+        if (svc.isKillSwitchActive()) {
+            return AppResult.Failure("رُفض فتح شريط الإشعارات لأن Kill Switch مفعّل.", "KILL_SWITCH_ACTIVE")
+        }
+        val ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+        return if (ok) AppResult.Success("تم فتح لوحة الإشعارات بنجاح.")
+        else AppResult.Failure("تعذر فتح لوحة الإشعارات حالياً.", "NOTIFICATIONS_SHADE_FAILED")
+    }
+
+    fun performSafeScrollBackward(): AppResult<String> {
+        val svc = serviceRef?.get()
+            ?: return AppResult.Failure("خدمة إمكانية الوصول غير مفعّلة من إعدادات Android.", "ACCESSIBILITY_NOT_BOUND")
+        if (svc.isKillSwitchActive()) {
+            return AppResult.Failure("رُفض التمرير لأعلى لأن Kill Switch مفعّل.", "KILL_SWITCH_ACTIVE")
+        }
+        return svc.scrollActiveWindowBackward()
+    }
+
+    fun performSafeTapAtPercent(xPercent: Float, yPercent: Float): AppResult<String> {
+        val svc = serviceRef?.get()
+            ?: return AppResult.Failure("خدمة إمكانية الوصول غير مفعّلة من إعدادات Android.", "ACCESSIBILITY_NOT_BOUND")
+        if (svc.isKillSwitchActive()) {
+            return AppResult.Failure("رُفض النقر الإحداثي لأن Kill Switch مفعّل.", "KILL_SWITCH_ACTIVE")
+        }
+        return svc.tapAtScreenPercent(xPercent, yPercent)
+    }
 }
 
 class MadarAccessibilityService : AccessibilityService() {
@@ -237,6 +288,61 @@ class MadarAccessibilityService : AccessibilityService() {
             AppResult.Success("تم تمرير الشاشة عبر إيماءة رسمية.")
         } else {
             AppResult.Failure("تعذر تمرير الشاشة الحالية.", "SCROLL_FAILED")
+        }
+    }
+
+    internal fun scrollActiveWindowBackward(): AppResult<String> {
+        val root = rootInActiveWindow
+            ?: return AppResult.Failure("لا توجد نافذة نشطة حالياً.", "NO_ACTIVE_WINDOW")
+
+        var scrollable: AccessibilityNodeInfo? = null
+        traverseNodes(root) { node ->
+            if (scrollable == null && node.isScrollable) {
+                scrollable = node
+            }
+        }
+        val scroller = scrollable
+        if (scroller != null && scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+            return AppResult.Success("تم تمرير الواجهة لأعلى بأمان.")
+        }
+
+        val metrics = resources.displayMetrics
+        val path = Path().apply {
+            moveTo(metrics.widthPixels * 0.5f, metrics.heightPixels * 0.3f)
+            lineTo(metrics.widthPixels * 0.5f, metrics.heightPixels * 0.75f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 280L))
+            .build()
+        val dispatched = dispatchGesture(gesture, null, null)
+        return if (dispatched) {
+            AppResult.Success("تم تمرير الشاشة لأعلى عبر إيماءة رسمية.")
+        } else {
+            AppResult.Failure("تعذر تمرير الشاشة لأعلى حالياً.", "SCROLL_BACK_FAILED")
+        }
+    }
+
+    internal fun tapAtScreenPercent(xPercent: Float, yPercent: Float): AppResult<String> {
+        if (isKillSwitchActive()) {
+            return AppResult.Failure("توقف التنفيذ بسبب تفعيل Kill Switch.", "KILL_SWITCH_ACTIVE")
+        }
+        val clampedX = xPercent.coerceIn(2f, 98f)
+        val clampedY = yPercent.coerceIn(2f, 98f)
+        val metrics = resources.displayMetrics
+        val pxX = metrics.widthPixels * (clampedX / 100f)
+        val pxY = metrics.heightPixels * (clampedY / 100f)
+        val path = Path().apply {
+            moveTo(pxX, pxY)
+            lineTo(pxX + 1f, pxY + 1f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 80L))
+            .build()
+        val dispatched = dispatchGesture(gesture, null, null)
+        return if (dispatched) {
+            AppResult.Success("تم النقر الإحداثي عند (${clampedX.toInt()}%, ${clampedY.toInt()}%) بنجاح.")
+        } else {
+            AppResult.Failure("تعذر تنفيذ الإيماءة الإحداثية على الشاشة.", "TAP_XY_FAILED")
         }
     }
 

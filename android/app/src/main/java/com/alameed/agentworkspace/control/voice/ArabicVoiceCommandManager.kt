@@ -17,8 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class VoiceMicStatus(val labelArabic: String) {
-    IDLE("الميكروفون متوقف (بانتظار أمرك اليدوي)"),
-    LISTENING("جاري الاستماع الآن للأمر العربي..."),
+    IDLE("الميكروفون مكتوم مؤقتاً"),
+    LISTENING("جاري الاستماع دائماً للأمر العربي..."),
     PROCESSING("جاري معالجة النص الصوتي..."),
     ERROR("تعذر إتمام التعرف الصوتي"),
 }
@@ -29,12 +29,15 @@ data class VoiceCommandUiState(
     val partialTranscript: String = "",
     val lastTranscript: String = "",
     val errorArabic: String? = null,
+    val isMuted: Boolean = false,
+    val isContinuousMode: Boolean = false,
 )
 
 /**
  * Official Android SpeechRecognizer wrapper for Arabic voice commands.
- * - Never listens in background without user action.
- * - Never saves audio recordings to disk.
+ * - Supports always-on continuous command capture from startup when unmuted.
+ * - Provides instant one-tap Mute / Unmute toggle.
+ * - Never saves raw audio recordings to disk.
  * - Passes recognized text to the command pipeline (never executes directly).
  */
 class ArabicVoiceCommandManager(
@@ -44,6 +47,9 @@ class ArabicVoiceCommandManager(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var continuousSessionActive: Boolean = false
+    private var continuousCallback: ((String) -> Unit)? = null
+    private var pendingRestartRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(
         VoiceCommandUiState(
@@ -54,39 +60,111 @@ class ArabicVoiceCommandManager(
 
     init {
         killSwitchController.registerOnStopListener {
+            continuousSessionActive = false
             stopListeningManually()
         }
     }
 
+    fun startAlwaysOnListening(onFinalTranscript: (String) -> Unit) {
+        continuousCallback = onFinalTranscript
+        if (_state.value.isMuted) {
+            return
+        }
+        if (continuousSessionActive &&
+            (_state.value.status == VoiceMicStatus.LISTENING || _state.value.status == VoiceMicStatus.PROCESSING)
+        ) {
+            return
+        }
+        continuousSessionActive = true
+        _state.value = _state.value.copy(
+            isContinuousMode = true,
+            isMuted = false,
+            errorArabic = null,
+        )
+        launchRecognizerOnce(onFinalTranscript)
+    }
+
+    fun setMuted(muted: Boolean, onFinalTranscript: ((String) -> Unit)? = null) {
+        if (onFinalTranscript != null) {
+            continuousCallback = onFinalTranscript
+        }
+        if (muted) {
+            continuousSessionActive = false
+            cancelScheduledRestart()
+            _state.value = _state.value.copy(
+                isMuted = true,
+                isContinuousMode = false,
+                partialTranscript = "",
+                errorArabic = null,
+            )
+            stopRecognizerInternal()
+        } else {
+            _state.value = _state.value.copy(
+                isMuted = false,
+                errorArabic = null,
+            )
+            val callback = continuousCallback ?: return
+            startAlwaysOnListening(callback)
+        }
+    }
+
+    fun toggleMute(onFinalTranscript: (String) -> Unit) {
+        continuousCallback = onFinalTranscript
+        setMuted(!_state.value.isMuted, onFinalTranscript)
+    }
+
     fun startListeningManually(onFinalTranscript: (String) -> Unit) {
+        continuousCallback = onFinalTranscript
+        continuousSessionActive = true
+        _state.value = _state.value.copy(
+            isMuted = false,
+            isContinuousMode = true,
+            errorArabic = null,
+        )
+        launchRecognizerOnce(onFinalTranscript)
+    }
+
+    private fun launchRecognizerOnce(onFinalTranscript: (String) -> Unit) {
+        cancelScheduledRestart()
         if (killSwitchController.isActive) {
+            continuousSessionActive = false
             _state.value = _state.value.copy(
                 status = VoiceMicStatus.ERROR,
+                isContinuousMode = false,
                 errorArabic = "الاستماع الصوتي متوقف لأن Kill Switch مفعّل.",
             )
             return
         }
 
+        if (_state.value.isMuted) {
+            return
+        }
+
         val micStatus = permissionInspector.inspect(PermissionTarget.RUNTIME_MICROPHONE)
         if (micStatus.status != RealPermissionStatus.GRANTED) {
+            continuousSessionActive = false
             _state.value = _state.value.copy(
                 status = VoiceMicStatus.ERROR,
-                errorArabic = "يلزم منح صلاحية الميكروفون يدوياً أولاً من شاشة الصلاحيات.",
+                isContinuousMode = false,
+                errorArabic = "يلزم منح صلاحية الميكروفون لتشغيل الاستماع الدائم.",
             )
             return
         }
 
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            continuousSessionActive = false
             _state.value = _state.value.copy(
                 status = VoiceMicStatus.ERROR,
                 isRecognitionAvailable = false,
+                isContinuousMode = false,
                 errorArabic = "خدمة التعرف على الكلام (SpeechRecognizer) غير متوفرة على هذا الجهاز.",
             )
             return
         }
 
         mainHandler.post {
-            recognizer?.destroy()
+            if (_state.value.isMuted || killSwitchController.isActive) return@post
+            runCatching { recognizer?.destroy() }
             val instance = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = instance
             instance.setRecognitionListener(
@@ -108,29 +186,62 @@ class ArabicVoiceCommandManager(
                     }
 
                     override fun onError(error: Int) {
-                        _state.value = _state.value.copy(
-                            status = VoiceMicStatus.ERROR,
-                            errorArabic = mapSpeechErrorArabic(error),
-                        )
+                        val isPermissionFatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                        val isSilentTimeout =
+                            error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        if (isPermissionFatal) {
+                            continuousSessionActive = false
+                            _state.value = _state.value.copy(
+                                status = VoiceMicStatus.ERROR,
+                                isContinuousMode = false,
+                                errorArabic = mapSpeechErrorArabic(error),
+                            )
+                            return
+                        }
+
+                        if (continuousSessionActive && !_state.value.isMuted && !killSwitchController.isActive) {
+                            _state.value = _state.value.copy(
+                                status = if (isSilentTimeout) VoiceMicStatus.LISTENING else VoiceMicStatus.ERROR,
+                                errorArabic = if (isSilentTimeout) null else mapSpeechErrorArabic(error),
+                            )
+                            scheduleRestart(delayMs = if (isSilentTimeout) 280L else 600L)
+                        } else {
+                            _state.value = _state.value.copy(
+                                status = VoiceMicStatus.ERROR,
+                                errorArabic = mapSpeechErrorArabic(error),
+                            )
+                        }
                     }
 
                     override fun onResults(results: Bundle?) {
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val text = matches?.firstOrNull()?.trim().orEmpty()
-                        if (text.isBlank()) {
+                        if (text.isNotBlank()) {
                             _state.value = _state.value.copy(
-                                status = VoiceMicStatus.ERROR,
-                                errorArabic = "لم يُلتقط نص واضح باللغة العربية.",
+                                status = if (continuousSessionActive && !_state.value.isMuted) {
+                                    VoiceMicStatus.LISTENING
+                                } else {
+                                    VoiceMicStatus.IDLE
+                                },
+                                partialTranscript = "",
+                                lastTranscript = text,
+                                errorArabic = null,
                             )
-                            return
+                            onFinalTranscript(text)
+                        } else {
+                            _state.value = _state.value.copy(
+                                partialTranscript = "",
+                                status = if (continuousSessionActive && !_state.value.isMuted) {
+                                    VoiceMicStatus.LISTENING
+                                } else {
+                                    VoiceMicStatus.IDLE
+                                },
+                            )
                         }
-                        _state.value = _state.value.copy(
-                            status = VoiceMicStatus.IDLE,
-                            partialTranscript = "",
-                            lastTranscript = text,
-                            errorArabic = null,
-                        )
-                        onFinalTranscript(text)
+                        if (continuousSessionActive && !_state.value.isMuted && !killSwitchController.isActive) {
+                            scheduleRestart(delayMs = 260L)
+                        }
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
@@ -158,7 +269,35 @@ class ArabicVoiceCommandManager(
         }
     }
 
+    private fun scheduleRestart(delayMs: Long) {
+        cancelScheduledRestart()
+        val runnable = Runnable {
+            val cb = continuousCallback ?: return@Runnable
+            if (continuousSessionActive && !_state.value.isMuted && !killSwitchController.isActive) {
+                launchRecognizerOnce(cb)
+            }
+        }
+        pendingRestartRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelScheduledRestart() {
+        pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRestartRunnable = null
+    }
+
     fun stopListeningManually() {
+        continuousSessionActive = false
+        cancelScheduledRestart()
+        _state.value = _state.value.copy(
+            status = VoiceMicStatus.IDLE,
+            isContinuousMode = false,
+            partialTranscript = "",
+        )
+        stopRecognizerInternal()
+    }
+
+    private fun stopRecognizerInternal() {
         mainHandler.post {
             runCatching { recognizer?.stopListening() }
             runCatching { recognizer?.cancel() }

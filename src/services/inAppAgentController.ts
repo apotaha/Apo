@@ -77,6 +77,7 @@ export type ParsedInternalCommand =
   | { kind: 'send_whatsapp'; message: string }
   | { kind: 'dispatch_cloud_agent'; prompt: string }
   | { kind: 'ui_action'; targetQuery: string }
+  | { kind: 'review_commands' }
   | { kind: 'ai_assist'; prompt: string };
 
 export function parseYesNoOrChoiceUtterance(
@@ -241,7 +242,20 @@ export function parseInternalVoiceCommand(
     };
   }
 
-  // 8. Additional internal section shortcuts missing in base voiceCommandRouter
+  // 8. Command self-review & ordered history queries
+  if (
+    /(راجع|مراجعة|مراجعه|اعرض|قولي|ايه اللي)\s*(كل\s*)?(الأوامر|الاوامر|المهام\s*المنفذة|قريبة\s*من|اقتربت)/i.test(
+      lower
+    ) &&
+    !/(صفحة الأوامر|افتح صفحة الأوامر)/i.test(lower)
+  ) {
+    return { kind: 'review_commands' };
+  }
+
+  // 9. Additional internal section shortcuts
+  if (/(افتح|روح|اعرض|انتقل|عرض)\s*(ل|الى)?(صفحة\s*)?(الأوامر\s*المنفذة|الأوامر\s*التي\s*تم\s*تنفيذها|سجل\s*الأوامر|الأوامر\s*المرتبة)/i.test(lower)) {
+    return { kind: 'navigate', section: 'executed_commands', label: SECTION_ARABIC_NAMES.executed_commands };
+  }
   if (/(افتح|روح|اعرض|انتقل)\s*(ل)?(مصنع\s*)?تيليجرام/i.test(lower)) {
     return { kind: 'navigate', section: 'telegram_studio', label: SECTION_ARABIC_NAMES.telegram_studio };
   }

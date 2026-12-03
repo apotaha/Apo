@@ -95,6 +95,74 @@ object AgentCommandAnalyzer {
             )
         }
 
+        if (Regex("^(ارجع|رجوع|للخلف|back|navigate\\s*back)\\b").containsMatchIn(lower)) {
+            return CommandAnalysisResult(
+                request = AgentOperationRequest(
+                    operationId = opId,
+                    operationType = "accessibility_back",
+                    operationNameArabic = "الرجوع خطوة للخلف في الهاتف",
+                    target = "GLOBAL_ACTION_BACK",
+                    reasonArabic = "تنفيذ زر الرجوع في النظام عبر MadarAccessibilityService.",
+                    expectedImpactArabic = "العودة للشاشة أو النافذة السابقة.",
+                    parameters = mapOf("action" to "back") + parametersOverride,
+                ),
+                isAmbiguous = false,
+                assistantReplyArabic = "سيتم الرجوع خطوة للخلف بعد موافقتك.",
+                analyzerSource = "local_deterministic",
+            )
+        }
+
+        if (Regex("^(الشاشة\\s*الرئيسية|الرئيسية|الهوم|صفحة\\s*البداية|home\\s*screen|go\\s*home)\\b").containsMatchIn(lower)) {
+            return CommandAnalysisResult(
+                request = AgentOperationRequest(
+                    operationId = opId,
+                    operationType = "accessibility_home",
+                    operationNameArabic = "الانتقال للشاشة الرئيسية للهاتف",
+                    target = "GLOBAL_ACTION_HOME",
+                    reasonArabic = "الانتقال إلى الشاشة الرئيسية عبر MadarAccessibilityService.",
+                    expectedImpactArabic = "إظهار شاشة الهاتف الرئيسية.",
+                    parameters = mapOf("action" to "home") + parametersOverride,
+                ),
+                isAmbiguous = false,
+                assistantReplyArabic = "سيتم الانتقال للشاشة الرئيسية بعد موافقتك.",
+                analyzerSource = "local_deterministic",
+            )
+        }
+
+        if (Regex("(التطبيقات\\s*المفتوحة|آخر\\s*التطبيقات|التطبيقات\\s*الأخيرة|recent\\s*apps|recents)").containsMatchIn(lower)) {
+            return CommandAnalysisResult(
+                request = AgentOperationRequest(
+                    operationId = opId,
+                    operationType = "accessibility_recents",
+                    operationNameArabic = "عرض التطبيقات المفتوحة",
+                    target = "GLOBAL_ACTION_RECENTS",
+                    reasonArabic = "فتح قائمة التطبيقات المفتوحة مؤخراً عبر MadarAccessibilityService.",
+                    expectedImpactArabic = "عرض مبدل التطبيقات على الهاتف.",
+                    parameters = mapOf("action" to "recents") + parametersOverride,
+                ),
+                isAmbiguous = false,
+                assistantReplyArabic = "سيتم عرض التطبيقات المفتوحة بعد موافقتك.",
+                analyzerSource = "local_deterministic",
+            )
+        }
+
+        if (Regex("(اسحب\\s*الإشعارات|افتح\\s*لوحة\\s*الإشعارات|افتح\\s*الإشعارات|شريط\\s*الإشعارات|open\\s*notifications)").containsMatchIn(lower)) {
+            return CommandAnalysisResult(
+                request = AgentOperationRequest(
+                    operationId = opId,
+                    operationType = "accessibility_notifications",
+                    operationNameArabic = "فتح لوحة إشعارات الهاتف",
+                    target = "GLOBAL_ACTION_NOTIFICATIONS",
+                    reasonArabic = "سحب لوحة الإشعارات الرسمية عبر MadarAccessibilityService.",
+                    expectedImpactArabic = "فتح شريط الإشعارات أعلى الشاشة.",
+                    parameters = mapOf("action" to "notifications") + parametersOverride,
+                ),
+                isAmbiguous = false,
+                assistantReplyArabic = "سيتم فتح شريط الإشعارات بعد موافقتك.",
+                analyzerSource = "local_deterministic",
+            )
+        }
+
         if (Regex("(إشعارات|الاشعارات|اقرأ\\s*الإشعارات|notifications)").containsMatchIn(lower)) {
             return CommandAnalysisResult(
                 request = AgentOperationRequest(
@@ -156,10 +224,31 @@ object AgentCommandAnalyzer {
             )
         }
 
-        if (Regex("(انقر|اضغط|اكتب|مرر|تصفح|اقرأ\\s*الشاشة|tap|scroll|type|read)").containsMatchIn(lower)) {
+        val xyMatch = Regex("(?:اضغط|انقر|tap)\\s*(?:عند|في|at)?\\s*(\\d{1,2})\\s*[,،\\s]+\\s*(\\d{1,2})").find(lower)
+        if (xyMatch != null) {
+            val xVal = xyMatch.groupValues[1]
+            val yVal = xyMatch.groupValues[2]
+            return CommandAnalysisResult(
+                request = AgentOperationRequest(
+                    operationId = opId,
+                    operationType = "accessibility_tap_xy",
+                    operationNameArabic = "نقر إحداثي على الشاشة ($xVal%, $yVal%)",
+                    target = "$xVal,$yVal",
+                    reasonArabic = "تنفيذ نقر إحداثي عبر إيماءات Accessibility الرسمية.",
+                    expectedImpactArabic = "النقر في النقطة ($xVal%, $yVal%) من الشاشة الحالية.",
+                    parameters = mapOf("xPercent" to xVal, "yPercent" to yVal) + parametersOverride,
+                ),
+                isAmbiguous = false,
+                assistantReplyArabic = "تم تحديد إحداثي النقر ($xVal%, $yVal%) بانتظار الموافقة.",
+                analyzerSource = "local_deterministic",
+            )
+        }
+
+        if (Regex("(انقر|اضغط|اكتب|مرر|تصفح|اسحب|اقرأ\\s*الشاشة|tap|scroll|type|read)").containsMatchIn(lower)) {
             val opType = when {
                 Regex("(اكتب|type)").containsMatchIn(lower) -> "accessibility_type"
-                Regex("(مرر|تصفح|scroll)").containsMatchIn(lower) -> "accessibility_scroll"
+                Regex("((مرر|اسحب)\\s*(لأعلى|فوق)|اطلع\\s*فوق|scroll\\s*(up|back))").containsMatchIn(lower) -> "accessibility_scroll_back"
+                Regex("(مرر|تصفح|اسحب|scroll)").containsMatchIn(lower) -> "accessibility_scroll"
                 Regex("(اقرأ|read)").containsMatchIn(lower) -> "accessibility_read"
                 else -> "accessibility_tap"
             }

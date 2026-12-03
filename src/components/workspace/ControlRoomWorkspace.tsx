@@ -290,15 +290,15 @@ export function ControlRoomWorkspace({
 
   return (
     <div className="space-y-4">
-      {/* Multi-Task Switcher & Mode Controls */}
-      <div className="glass-panel rounded-2xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 lg:pb-0">
+      {/* Compact Multi-Task Switcher & Mode Controls */}
+      <div className="glass-panel rounded-2xl p-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0">
           {openTasks.map((t) => {
             const isActive = t.id === activeTask.id && !splitTasksMode;
             return (
               <div
                 key={t.id}
-                className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors shrink-0 ${
+                className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition-colors shrink-0 ${
                   isActive
                     ? 'border-blue-300 bg-blue-50 text-blue-700 font-semibold'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -310,7 +310,7 @@ export function ControlRoomWorkspace({
                     onSelectTaskWindow(t.id);
                     setSplitTasksMode(false);
                   }}
-                  className="max-w-[170px] truncate text-right"
+                  className="max-w-[145px] truncate text-right"
                 >
                   {t.title}
                 </button>
@@ -321,7 +321,7 @@ export function ControlRoomWorkspace({
                     aria-label={`إغلاق ${t.title}`}
                     className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3 w-3" />
                   </button>
                 )}
               </div>
@@ -331,25 +331,25 @@ export function ControlRoomWorkspace({
           <button
             type="button"
             onClick={onOpenNewTaskModal}
-            className="inline-flex h-8 items-center gap-1 rounded-xl border border-dashed border-blue-300 px-3 text-xs font-medium text-blue-700 hover:bg-blue-50 shrink-0"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-dashed border-blue-300 px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50 shrink-0"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3 w-3" />
             <span>نافذة مهمة</span>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {openTasks.length > 1 && (
             <button
               type="button"
               onClick={() => setSplitTasksMode((v) => !v)}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 splitTasksMode
                   ? 'border-blue-300 bg-blue-600 text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
-              <Columns2 className="h-3.5 w-3.5" />
+              <Columns2 className="h-3 w-3" />
               <span>{splitTasksMode ? 'إلغاء تقسيم المهام' : `تقسيم الشاشة (${openTasks.length})`}</span>
             </button>
           )}
@@ -357,7 +357,7 @@ export function ControlRoomWorkspace({
           <button
             type="button"
             onClick={() => onToggleDemoMode(engineStatus !== 'demo_simulation')}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
               engineStatus === 'demo_simulation'
                 ? 'border-amber-300 bg-amber-400 text-slate-950'
                 : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
@@ -382,9 +382,9 @@ export function ControlRoomWorkspace({
                 setDispatchingWa(false);
               }
             }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 transition-colors whitespace-nowrap shadow-xs"
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60 transition-colors whitespace-nowrap shadow-xs"
           >
-            <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <MessageCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>
               {dispatchingWa
                 ? 'جاري الإرسال...'
@@ -396,15 +396,15 @@ export function ControlRoomWorkspace({
 
       {/* Desktop Window Dock */}
       {!splitTasksMode && (
-        <div className="hidden lg:flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/80 px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-semibold text-slate-500 ml-1">نوافذ غرفة التحكم:</span>
+        <div className="hidden lg:flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 backdrop-blur-md">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-[10.5px] font-semibold text-slate-500 ml-1">نوافذ غرفة التحكم:</span>
             {sortedWindows.map((win) => (
               <button
                 key={win.id}
                 type="button"
                 onClick={() => toggleWindowVisible(win.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium border transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium border transition-colors ${
                   win.visible
                     ? 'bg-blue-50 text-blue-700 border-blue-200'
                     : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
@@ -420,7 +420,7 @@ export function ControlRoomWorkspace({
             ))}
           </div>
 
-          <span className="text-xs text-slate-500">اسحب عنوان أي نافذة لإعادة الترتيب</span>
+          <span className="text-[11px] text-slate-500">اسحب عنوان أي نافذة لإعادة الترتيب</span>
         </div>
       )}
 
