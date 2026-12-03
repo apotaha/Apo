@@ -33,6 +33,7 @@ import { resolveApiUrl } from '../../services/apiBaseUrl';
 import { agentRulesService } from '../../services/agentRulesService';
 import { telegramClient } from '../../services/telegramClient';
 import { githubOpenClawClient } from '../../services/githubOpenClawClient';
+import { AssistantAvatarVideoStage } from './AssistantAvatarVideoStage';
 
 interface InAppAgentAssistantSystemProps {
   activeSection: NavSectionId;
@@ -1235,8 +1236,15 @@ export function InAppAgentAssistantSystem({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4"
+              className="relative z-10 flex w-full max-w-md max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
             >
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+                <AssistantAvatarVideoStage
+                  active={Boolean(activeChoiceDialog)}
+                  compactFallback
+                />
+
+                <div className="relative z-10 -mt-3 rounded-t-2xl border-t border-slate-200/80 bg-white p-5 space-y-4 shadow-[0_-10px_24px_rgba(15,23,42,0.16)]">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
@@ -1364,6 +1372,8 @@ export function InAppAgentAssistantSystem({
                     {interimText}
                   </span>
                 )}
+              </div>
+                </div>
               </div>
             </div>
           </div>,

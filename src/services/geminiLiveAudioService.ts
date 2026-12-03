@@ -53,6 +53,36 @@ let agentSpeakingFlag = false;
 let agentSpeechEndedAtMs = 0;
 let lastSpokenTextNormalized = '';
 let lastSpokenAtMs = 0;
+const speakingListeners = new Set<(speaking: boolean) => void>();
+
+function setAgentSpeakingState(next: boolean): void {
+  if (agentSpeakingFlag === next) return;
+  agentSpeakingFlag = next;
+  for (const listener of speakingListeners) {
+    try {
+      listener(next);
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function isAgentVoiceActive(): boolean {
+  if (agentSpeakingFlag) return true;
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
+    return true;
+  }
+  return false;
+}
+
+export function subscribeAgentSpeakingChange(
+  listener: (speaking: boolean) => void
+): () => void {
+  speakingListeners.add(listener);
+  return () => {
+    speakingListeners.delete(listener);
+  };
+}
 
 function normalizeArabicForEchoCompare(raw: string): string {
   return raw
@@ -128,15 +158,18 @@ function pickBestArabicVoice(
   );
 }
 
-export async function speakViaBrowserArabicVoice(
+let activeSpeechRunId = 0;
+
+async function runBrowserArabicVoice(
   text: string,
-  persona: VoicePersonaId = 'egyptian_female'
+  persona: VoicePersonaId = 'egyptian_female',
+  runId: number
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
     return false;
   }
 
-  agentSpeakingFlag = true;
+  setAgentSpeakingState(true);
   lastSpokenTextNormalized = normalizeArabicForEchoCompare(text);
   lastSpokenAtMs = Date.now();
 
@@ -154,6 +187,10 @@ export async function speakViaBrowserArabicVoice(
         };
       });
       voices = synth.getVoices();
+    }
+
+    if (activeSpeechRunId !== runId) {
+      return false;
     }
 
     const utterance = new SpeechSynthesisUtterance(text.slice(0, 750));
@@ -200,9 +237,19 @@ export async function speakViaBrowserArabicVoice(
   } catch {
     return false;
   } finally {
-    agentSpeakingFlag = false;
-    agentSpeechEndedAtMs = Date.now();
+    if (activeSpeechRunId === runId) {
+      setAgentSpeakingState(false);
+      agentSpeechEndedAtMs = Date.now();
+    }
   }
+}
+
+export async function speakViaBrowserArabicVoice(
+  text: string,
+  persona: VoicePersonaId = 'egyptian_female'
+): Promise<boolean> {
+  activeSpeechRunId += 1;
+  return runBrowserArabicVoice(text, persona, activeSpeechRunId);
 }
 
 export async function speakEgyptianVoice(
@@ -213,7 +260,9 @@ export async function speakEgyptianVoice(
     return { ok: false, error: 'النص فارغ.' };
   }
   stopAgentTtsPlayback();
-  agentSpeakingFlag = true;
+  activeSpeechRunId += 1;
+  const runId = activeSpeechRunId;
+  setAgentSpeakingState(true);
   lastSpokenTextNormalized = normalizeArabicForEchoCompare(text);
   lastSpokenAtMs = Date.now();
 
@@ -239,6 +288,10 @@ export async function speakEgyptianVoice(
     };
 
     poolStatus = data.poolStatus;
+
+    if (activeSpeechRunId !== runId) {
+      return { ok: false, poolStatus };
+    }
 
     if (res.ok && data.ok && data.audioBase64) {
       try {
@@ -273,8 +326,10 @@ export async function speakEgyptianVoice(
           });
         });
 
-        agentSpeakingFlag = false;
-        agentSpeechEndedAtMs = Date.now();
+        if (activeSpeechRunId === runId) {
+          setAgentSpeakingState(false);
+          agentSpeechEndedAtMs = Date.now();
+        }
         return {
           ok: true,
           engine: data.engine,
@@ -289,10 +344,12 @@ export async function speakEgyptianVoice(
     // Fall through cleanly to local Arabic SpeechSynthesis
   }
 
+  if (activeSpeechRunId !== runId) {
+    return { ok: false, poolStatus };
+  }
+
   // Tier 3 guaranteed voice playback even when ElevenLabs credits are zero and server TTS is unavailable
-  const browserSpoke = await speakViaBrowserArabicVoice(text, persona);
-  agentSpeakingFlag = false;
-  agentSpeechEndedAtMs = Date.now();
+  const browserSpoke = await runBrowserArabicVoice(text, persona, runId);
   return {
     ok: browserSpoke,
     engine: 'browser_speech',
@@ -312,6 +369,7 @@ export async function speakAgentTextViaGeminiTts(
 }
 
 export function stopAgentTtsPlayback(): void {
+  activeSpeechRunId += 1;
   if (activeTtsAudio) {
     activeTtsAudio.pause();
     activeTtsAudio = null;
@@ -327,7 +385,7 @@ export function stopAgentTtsPlayback(): void {
       // Ignore speechSynthesis cancel errors
     }
   }
-  agentSpeakingFlag = false;
+  setAgentSpeakingState(false);
   agentSpeechEndedAtMs = Date.now();
 }
 

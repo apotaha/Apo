@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
-  Camera,
   CheckCircle2,
   Compass,
   ExternalLink,
-  Eye,
   GitBranch,
   History,
   Loader2,
@@ -16,20 +14,14 @@ import {
   Radio,
   Search,
   Send,
-  ShieldAlert,
-  ShieldCheck,
   Smartphone,
   Sparkles,
-  Upload,
-  UserCheck,
   Volume2,
   X,
 } from 'lucide-react';
 import type {
   AgentRule,
   AgentTask,
-  CommanderReferenceProfile,
-  CommanderVerificationResult,
   EngineConnectionStatus,
   NavSectionId,
   ProjectItem,
@@ -57,12 +49,12 @@ import {
 import { agentRulesService } from '../../services/agentRulesService';
 import { parseInternalVoiceCommand } from '../../services/inAppAgentController';
 import { resolveApiUrl } from '../../services/apiBaseUrl';
-import { commanderIdentityService } from '../../services/commanderIdentityService';
 import { agentNotificationService } from '../../services/agentNotificationService';
 import {
   privateSecretaryService,
   SECRETARY_GREETINGS,
 } from '../../services/privateSecretaryService';
+import { AssistantAvatarVideoStage } from './AssistantAvatarVideoStage';
 import type {
   ChatCommandSyncPayload,
   ChatTaskPlanPayload,
@@ -113,8 +105,6 @@ interface VoiceTurn {
   intentBadge?: string;
   timestamp: string;
   searchHits?: InAppSearchHit[];
-  capturedSnapshotUrl?: string;
-  identityResult?: CommanderVerificationResult;
 }
 
 interface ContinuousSpeechRecognition {
@@ -210,22 +200,13 @@ export function AgentCompanionOverlay({
     originTop: 500,
   });
 
-  // Continuous Voice + Real-Time Computer Vision HUD state
+  // Continuous Voice HUD state
   const [continuousMicOn, setContinuousMicOn] = useState(false);
   const [micStatusNote, setMicStatusNote] = useState<string>('جاهز للرد عند اتصالك فقط — صامت حتى تأمره');
   const [liveInterimTranscript, setLiveInterimTranscript] = useState('');
   const [lastConfirmedTranscript, setLastConfirmedTranscript] = useState('');
   const [voiceInputDraft, setVoiceInputDraft] = useState('');
   const [processingCommand, setProcessingCommand] = useState(false);
-  const [cameraOn, setCameraOn] = useState(false);
-  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [referenceProfile, setReferenceProfile] = useState<CommanderReferenceProfile | null>(() =>
-    commanderIdentityService.loadReferenceProfile()
-  );
-  const [latestIdentityResult, setLatestIdentityResult] =
-    useState<CommanderVerificationResult | null>(null);
-  const [identityChecking, setIdentityChecking] = useState(false);
   const [voiceTurns, setVoiceTurns] = useState<VoiceTurn[]>([
     {
       id: 'v-welcome',
@@ -241,142 +222,21 @@ export function AgentCompanionOverlay({
   const agentSpeakingRef = useRef(false);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voiceTurnsEndRef = useRef<HTMLDivElement | null>(null);
-  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
-  const cameraOnRef = useRef(false);
+  const drawerScrollRef = useRef<HTMLDivElement | null>(null);
   const hasGreetedCallRef = useRef(false);
-  const refPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    voiceTurnsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!drawerOpen) return;
+    if (drawerScrollRef.current) {
+      drawerScrollRef.current.scrollTop = 0;
+    }
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    if (voiceTurns.length > 1 || Boolean(liveInterimTranscript) || processingCommand) {
+      voiceTurnsEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
   }, [voiceTurns, liveInterimTranscript, processingCommand]);
-
-  const stopCamera = useCallback(() => {
-    cameraOnRef.current = false;
-    setCameraOn(false);
-    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
-    cameraStreamRef.current = null;
-    if (cameraVideoRef.current) {
-      cameraVideoRef.current.srcObject = null;
-    }
-  }, []);
-
-  const startCamera = useCallback(
-    async (facing: 'user' | 'environment' = cameraFacing): Promise<boolean> => {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setCameraError('المتصفح لا يدعم تشغيل الكاميرا الحية.');
-        return false;
-      }
-      setCameraError(null);
-      try {
-        cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false,
-        });
-        cameraStreamRef.current = stream;
-        cameraOnRef.current = true;
-        setCameraOn(true);
-        setCameraFacing(facing);
-        setTimeout(() => {
-          if (cameraVideoRef.current) {
-            cameraVideoRef.current.srcObject = stream;
-            void cameraVideoRef.current.play().catch(() => undefined);
-          }
-        }, 40);
-        return true;
-      } catch (err) {
-        cameraOnRef.current = false;
-        setCameraOn(false);
-        setCameraError(
-          err instanceof Error
-            ? `تعذر فتح الكاميرا: ${err.message}`
-            : 'يرجى السماح بإذن الكاميرا للتحقق من هوية حماده العميد.'
-        );
-        return false;
-      }
-    },
-    [cameraFacing]
-  );
-
-  const captureCameraFrame = useCallback((): {
-    base64: string;
-    previewUrl: string;
-  } | null => {
-    const video = cameraVideoRef.current;
-    if (!cameraOnRef.current || !video || video.readyState < 2 || !video.videoWidth) {
-      return null;
-    }
-    const maxDim = 512;
-    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(160, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(120, Math.round(video.videoHeight * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const previewUrl = canvas.toDataURL('image/jpeg', 0.8);
-    const base64 = previewUrl.split(',')[1] || '';
-    if (!base64) return null;
-    return { base64, previewUrl };
-  }, []);
-
-  const handleEnrollCommanderFromCamera = useCallback(async () => {
-    if (!cameraOnRef.current) {
-      await startCamera('user');
-      await new Promise((r) => setTimeout(r, 350));
-    }
-    const captured = captureCameraFrame();
-    if (!captured) {
-      setCameraError('افتح الكاميرا ووجّه وجهك إليها أولاً ثم اضغط اعتماد صورة حماده العميد.');
-      return;
-    }
-    const saved = commanderIdentityService.saveReferenceProfile({
-      imageBase64: captured.base64,
-      mimeType: 'image/jpeg',
-      previewUrl: captured.previewUrl,
-      ownerName: 'حماده العميد',
-    });
-    setReferenceProfile(saved);
-    setIdentityChecking(true);
-    try {
-      const checkRes = await commanderIdentityService.verifyLiveFrame({
-        liveFrameBase64: captured.base64,
-        liveFrameMimeType: 'image/jpeg',
-        livePreviewUrl: captured.previewUrl,
-      });
-      setLatestIdentityResult(checkRes);
-    } finally {
-      setIdentityChecking(false);
-    }
-  }, [captureCameraFrame, startCamera]);
-
-  const handleUploadCommanderReference = useCallback(async (file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.readAsDataURL(file);
-    });
-    const base64 = dataUrl.split(',')[1] || '';
-    if (!base64) return;
-    const saved = commanderIdentityService.saveReferenceProfile({
-      imageBase64: base64,
-      mimeType: file.type,
-      previewUrl: dataUrl,
-      ownerName: 'حماده العميد',
-    });
-    setReferenceProfile(saved);
-    setLatestIdentityResult({
-      verified: true,
-      confidencePercent: 100,
-      detectedPersonStatus: 'verified_commander',
-      ownerName: 'حماده العميد',
-      reasonArabic: 'تم حفظ الصورة المرجعية لـ حماده العميد بنجاح للمقارنة مع الكاميرا أثناء كل أمر.',
-      capturedPreviewUrl: dataUrl,
-      checkedAt: new Date().toTimeString().slice(0, 8),
-    });
-  }, []);
 
   const stopContinuousMic = useCallback(() => {
     wantContinuousRef.current = false;
@@ -421,34 +281,9 @@ export function AgentCompanionOverlay({
   }, []);
 
   const executeVoiceCommand = useCallback(
-    async (rawUtterance: string, forceAttachVision = false) => {
+    async (rawUtterance: string) => {
       const clean = rawUtterance.trim();
       if (!clean) return;
-
-      const captured = captureCameraFrame();
-      const cameraFrame = captured?.base64 ?? null;
-      const hasVisionQuery =
-        forceAttachVision ||
-        (Boolean(cameraFrame) &&
-          /(شاي[ف]|بص|شوف|اقر[اأ]|حلل|صورت[يى]|قدامي|الكاميرا|هذا|دي|إيه ده|ايه ده|لون|ورقة)/i.test(
-            clean
-          ));
-
-      // Verify who is speaking in front of the camera during command intake
-      let identityResult: CommanderVerificationResult | undefined;
-      if (captured) {
-        setIdentityChecking(true);
-        try {
-          identityResult = await commanderIdentityService.verifyLiveFrame({
-            liveFrameBase64: captured.base64,
-            liveFrameMimeType: 'image/jpeg',
-            livePreviewUrl: captured.previewUrl,
-          });
-          setLatestIdentityResult(identityResult);
-        } finally {
-          setIdentityChecking(false);
-        }
-      }
 
       const nowTime = new Date().toTimeString().slice(0, 8);
       setLastConfirmedTranscript(clean);
@@ -459,33 +294,8 @@ export function AgentCompanionOverlay({
           sender: 'user',
           text: clean,
           timestamp: nowTime,
-          capturedSnapshotUrl: captured?.previewUrl,
-          identityResult,
         },
       ]);
-
-      // Block sensitive execution ONLY when an enrolled reference photo is set AND AI detects another person or spoof
-      const currentReference = commanderIdentityService.loadReferenceProfile();
-      if (
-        currentReference &&
-        identityResult &&
-        (identityResult.detectedPersonStatus === 'unverified_mismatch' ||
-          identityResult.detectedPersonStatus === 'spoof_suspected')
-      ) {
-        const warningText = `تحذير أمني: الشخص الظاهر أمام الكاميرا الآن غير مطابق لصورة حماده العميد (${identityResult.reasonArabic})، لذلك توقفت عن تنفيذ الأمر حمايةً للحساب.`;
-        setVoiceTurns((prev) => [
-          ...prev,
-          {
-            id: `va-${Date.now()}`,
-            sender: 'agent',
-            text: warningText,
-            intentBadge: 'حظر أمني: غير مطابق للعميد',
-            timestamp: new Date().toTimeString().slice(0, 8),
-          },
-        ]);
-        await speakWithMicPause(warningText);
-        return;
-      }
 
       // 0) Real Android Hardware / Foreground / Vibration / Floating Window voice commands
       const isStopVibrateCmd = /(وقف|ايقاف|إيقاف|اقفل)\s*(ال)?اهتزاز/i.test(clean);
@@ -698,7 +508,7 @@ export function AgentCompanionOverlay({
         /(فيس|فيسبوك|facebook|واتس|واتساب|whatsapp|تحميل|تنزيل|نز[ّل]|حم[ّل]|موبايل|الهاتف|هاتف|تطبيقات|فيروس)/i.test(
           clean
         );
-      if (looksLikePhoneControlCmd && onExecutePhoneCommand && !hasVisionQuery) {
+      if (looksLikePhoneControlCmd && onExecutePhoneCommand) {
         await onExecutePhoneCommand(clean);
         const replyText = `حاضر يا فندم، بدأت تنفيذ "${clean}" بالتحكم الواقعي المتواصل بدون توقف حتى إتمام كل الخطوات.`;
         setVoiceTurns((prev) => [
@@ -715,12 +525,11 @@ export function AgentCompanionOverlay({
         return;
       }
 
-      // 2) Check direct voice page navigation (unless it's a visual question or external site request)
+      // 2) Check direct voice page navigation (unless it's an external site request)
       const looksLikeExternalSite = /(https?:\/\/|www\.|\.com|\.net|\.org|موقع\s+)/i.test(clean);
-      const navIntent =
-        hasVisionQuery || looksLikeExternalSite
-          ? { type: 'unknown' as const }
-          : detectVoiceNavigationIntent(clean);
+      const navIntent = looksLikeExternalSite
+        ? { type: 'unknown' as const }
+        : detectVoiceNavigationIntent(clean);
       if (navIntent.type === 'new_task') {
         const replyText = 'تمام يا فندم، فتحتلك نافذة إنشاء مهمة جديدة دلوقتي.';
         onOpenNewTask();
@@ -777,7 +586,7 @@ export function AgentCompanionOverlay({
       }
 
       // 3) Check In-App Search command ("ابحث لي عن ... داخل التطبيق")
-      const searchQuery = hasVisionQuery ? null : extractInAppSearchQuery(clean);
+      const searchQuery = extractInAppSearchQuery(clean);
       if (searchQuery && !looksLikeExternalSite) {
         const hits = searchAcrossWorkspace({
           query: searchQuery,
@@ -814,26 +623,16 @@ export function AgentCompanionOverlay({
         return;
       }
 
-      // 3) Full AI Voice + Live Vision Command Execution via /api/agent/chat
+      // 3) Full AI Voice Command Execution via /api/agent/chat
       setProcessingCommand(true);
       try {
-        const visionAttachments = cameraFrame
-          ? [
-              {
-                name: 'live-camera-frame.jpg',
-                mimeType: 'image/jpeg',
-                data: cameraFrame,
-              },
-            ]
-          : [];
-
         const response = await fetch(resolveApiUrl('/api/agent/chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: clean,
             mode: 'auto',
-            attachments: visionAttachments,
+            attachments: [],
             history: voiceTurns.slice(-4).map((t) => ({
               role: t.sender === 'user' ? 'user' : 'model',
               text: t.text,
@@ -874,7 +673,7 @@ export function AgentCompanionOverlay({
         }
 
         let createdTaskId: string | undefined;
-        let intentBadge = cameraFrame ? 'تحليل رؤية + صوت' : 'أمر صوتي منفّذ';
+        let intentBadge = 'أمر صوتي منفّذ';
 
         if (data.actionType === 'open_site' && data.siteTarget) {
           intentBadge = `فتح موقع: ${data.siteTarget}`;
@@ -908,7 +707,7 @@ export function AgentCompanionOverlay({
           data.actionType !== 'open_site'
         ) {
           onAutoSyncCommandResult({
-            title: cameraFrame ? 'رؤية وتحليل مباشر' : 'أمر صوتي منفّذ',
+            title: 'أمر صوتي منفّذ',
             egyptianSummary: data.voiceSummary || (data.replyText ?? '').slice(0, 180),
             promptText: clean,
             replyText: data.replyText || 'تم تنفيذ أمرك الصوتي بنجاح.',
@@ -954,7 +753,6 @@ export function AgentCompanionOverlay({
       activeTask?.id,
       activeTask?.title,
       agents,
-      captureCameraFrame,
       onAutoSyncCommandResult,
       onBuildAppFromChat,
       onCreateTaskFromChat,
@@ -1105,9 +903,8 @@ export function AgentCompanionOverlay({
       } catch {
         // ignore
       }
-      stopCamera();
     };
-  }, [stopCamera]);
+  }, []);
 
   useEffect(() => {
     const handleCaptureClick = (event: MouseEvent) => {
@@ -1197,9 +994,6 @@ export function AgentCompanionOverlay({
   const handleOpenVoiceAssistant = useCallback(() => {
     setDrawerTab('voice');
     setDrawerOpen(true);
-    if (!cameraOnRef.current) {
-      void startCamera('user');
-    }
     if (!hasGreetedCallRef.current) {
       hasGreetedCallRef.current = true;
       void speakWithMicPause(CALL_OPENING_GREETING).then(() => {
@@ -1208,7 +1002,7 @@ export function AgentCompanionOverlay({
     } else {
       startContinuousMic();
     }
-  }, [speakWithMicPause, startContinuousMic, startCamera]);
+  }, [speakWithMicPause, startContinuousMic]);
 
   useEffect(() => {
     if (openCallRequested) {
@@ -1219,8 +1013,9 @@ export function AgentCompanionOverlay({
 
   const handleCloseDrawer = () => {
     setDrawerOpen(false);
+    setSpeakingReply(false);
+    agentSpeakingRef.current = false;
     stopContinuousMic();
-    stopCamera();
     stopAgentTtsPlayback();
   };
 
@@ -1255,12 +1050,6 @@ export function AgentCompanionOverlay({
   }, [drawerOpen]);
 
   useEffect(() => {
-    if (externalStandalone && !cameraOnRef.current) {
-      void startCamera('user');
-    }
-  }, [externalStandalone, startCamera]);
-
-  useEffect(() => {
     const onResize = () => {
       setOrbPos((prev) => ({
         left: Math.min(Math.max(prev.left, 8), Math.max(8, window.innerWidth - 60)),
@@ -1273,13 +1062,6 @@ export function AgentCompanionOverlay({
 
   return (
     <div data-agent-companion="true">
-      {/* Hidden Background Computer Vision Video Stream (Runs Silently in Background, Never Visible) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed -left-[9999px] -top-[9999px] h-px w-px overflow-hidden opacity-0"
-      >
-        <video ref={cameraVideoRef} autoPlay playsInline muted className="h-32 w-32" />
-      </div>
       {/* Compact Draggable Floating Launcher — Never Covers Buttons or Commands */}
       <button
         type="button"
@@ -1354,112 +1136,119 @@ export function AgentCompanionOverlay({
           aria-label="المساعد الشخصي للعميد ومتابعة المراحل"
         >
           <div className="w-full h-full flex flex-col overflow-hidden bg-white">
-            {/* Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-gradient-to-l from-blue-50 via-white to-emerald-50 px-3.5 sm:px-5 py-3.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 via-emerald-500 to-rose-500 text-white shadow-sm">
-                  {drawerTab === 'voice' ? (
-                    <Radio className={`h-5 w-5 ${continuousMicOn ? 'animate-pulse' : ''}`} />
-                  ) : (
-                    <Bot className="h-5 w-5" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                    {drawerTab === 'voice'
-                      ? 'المساعد الشخصي للعميد — صوت ورؤية بالخلفية'
-                      : 'متابعة الخطوات — شرح بالعامية المصرية'}
-                  </h2>
-                  <p className="text-[11px] text-slate-600 truncate">
-                    {drawerTab === 'voice'
-                      ? micStatusNote
-                      : `الوكيل المتابع: ${activeReply.agentArabicName}`}
-                  </p>
-                </div>
-              </div>
+            {/* Scrollable Body: Sticky Top Square Video + Foreground Controls Sheet That Glides Over Video On Scroll */}
+            <div ref={drawerScrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+              {/* 1. Pinned Top Full-Width Square Video Stage (Fixed At Top While Content Below Scrolls Over It) */}
+              <AssistantAvatarVideoStage isSpeaking={speakingReply} active={drawerOpen} />
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {onOpenPhoneSurfacePiP && (
+              {/* Foreground Scroll-Over Sheet: Header Icons, Tabs, Controls, and Conversation Glide Smoothly Above Sticky Top Video */}
+              <div className="relative z-10 -mt-3 bg-white rounded-t-2xl shadow-[0_-10px_28px_rgba(15,23,42,0.18)] border-t border-slate-200/80">
+                {/* 2. Header & Window Close Controls (Scrolls Over Top Video) */}
+                <div className="flex items-center justify-between gap-2 rounded-t-2xl border-b border-slate-200/80 bg-gradient-to-l from-blue-50 via-white to-emerald-50 px-3.5 sm:px-5 py-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 via-emerald-500 to-rose-500 text-white shadow-sm">
+                      {drawerTab === 'voice' ? (
+                        <Radio className={`h-5 w-5 ${continuousMicOn ? 'animate-pulse' : ''}`} />
+                      ) : (
+                        <Bot className="h-5 w-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                        {drawerTab === 'voice'
+                          ? 'المساعد الشخصي للعميد — تفاعل صوتي مباشر'
+                          : 'متابعة الخطوات — شرح بالعامية المصرية'}
+                      </h2>
+                      <p className="text-[11px] text-slate-600 truncate">
+                        {speakingReply
+                          ? 'المساعد يتحدث الآن'
+                          : drawerTab === 'voice'
+                            ? micStatusNote
+                            : `الوكيل المتابع: ${activeReply.agentArabicName}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onOpenPhoneSurfacePiP && (
+                      <button
+                        type="button"
+                        onClick={() => void onOpenPhoneSurfacePiP()}
+                        title="إظهار نافذة عائمة فوق التطبيقات"
+                        aria-label="إظهار نافذة عائمة فوق التطبيقات"
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCloseDrawer();
+                        onSelectSection('phone_guard');
+                      }}
+                      title="حارس الهاتف والتحكم الواقعي"
+                      aria-label="حارس الهاتف والتحكم الواقعي"
+                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Smartphone className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCloseDrawer}
+                      aria-label="إغلاق المساعد الصوتي"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 3. Mode Switcher Tabs */}
+                <div className="flex items-center gap-1.5 border-b border-slate-200/80 bg-slate-50/90 px-3.5 py-2">
                   <button
                     type="button"
-                    onClick={() => void onOpenPhoneSurfacePiP()}
-                    title="إظهار نافذة عائمة فوق التطبيقات"
-                    aria-label="إظهار نافذة عائمة فوق التطبيقات"
-                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                    onClick={() => {
+                      setDrawerTab('voice');
+                      startContinuousMic();
+                    }}
+                    className={`flex-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition-colors ${
+                      drawerTab === 'voice'
+                        ? 'bg-gradient-to-l from-blue-600 to-emerald-500 text-white shadow-xs'
+                        : 'bg-white border border-slate-200 text-slate-700'
+                    }`}
                   >
-                    <ExternalLink className="h-4 w-4" />
+                    <Mic className="h-3.5 w-3.5" />
+                    <span>المايك المستمر والتنقل</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleCloseDrawer();
-                    onSelectSection('phone_guard');
-                  }}
-                  title="حارس الهاتف والتحكم الواقعي"
-                  aria-label="حارس الهاتف والتحكم الواقعي"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                >
-                  <Smartphone className="h-4 w-4" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerTab('guide')}
+                    className={`flex-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition-colors ${
+                      drawerTab === 'guide'
+                        ? 'bg-amber-400 text-slate-950 shadow-xs'
+                        : 'bg-white border border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    <span>متابعة المراحل ({activeReply.currentStage}/6)</span>
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={handleCloseDrawer}
-                  aria-label="إغلاق المساعد الصوتي"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Mode Switcher Tabs */}
-            <div className="shrink-0 flex items-center gap-1.5 border-b border-slate-200/80 bg-slate-50/90 px-3.5 py-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab('voice');
-                  startContinuousMic();
-                }}
-                className={`flex-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition-colors ${
-                  drawerTab === 'voice'
-                    ? 'bg-gradient-to-l from-blue-600 to-emerald-500 text-white shadow-xs'
-                    : 'bg-white border border-slate-200 text-slate-700'
-                }`}
-              >
-                <Mic className="h-3.5 w-3.5" />
-                <span>المايك المستمر والتنقل</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setDrawerTab('guide')}
-                className={`flex-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition-colors ${
-                  drawerTab === 'guide'
-                    ? 'bg-amber-400 text-slate-950 shadow-xs'
-                    : 'bg-white border border-slate-200 text-slate-700'
-                }`}
-              >
-                <Compass className="h-3.5 w-3.5" />
-                <span>متابعة المراحل ({activeReply.currentStage}/6)</span>
-              </button>
-            </div>
-
-            {drawerTab === 'voice' ? (
-              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                <div className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 space-y-3">
-                {/* Continuous Mic + Live Speech-to-Text Verification HUD */}
-                <div
-                  className={`rounded-2xl border p-3.5 space-y-2.5 transition-colors ${
-                    continuousMicOn
-                      ? 'border-blue-300 bg-gradient-to-br from-blue-50/90 via-white to-emerald-50/70'
-                      : 'border-slate-200 bg-slate-50/80'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                {drawerTab === 'voice' ? (
+                  <div className="p-3.5 sm:p-5 space-y-3">
+                  {/* Continuous Mic + Live Speech-to-Text Verification HUD */}
+                  <div
+                    className={`rounded-2xl border p-3.5 space-y-2.5 transition-colors ${
+                      continuousMicOn
+                        ? 'border-blue-300 bg-gradient-to-br from-blue-50/90 via-white to-emerald-50/70'
+                        : 'border-slate-200 bg-slate-50/80'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -1484,227 +1273,100 @@ export function AgentCompanionOverlay({
                         )}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => (cameraOn ? stopCamera() : void startCamera())}
-                        className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-all ${
-                          cameraOn
-                            ? 'border-emerald-400 bg-emerald-600 text-white shadow-xs'
-                            : 'border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50'
-                        }`}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>{cameraOn ? 'الرؤية بالخلفية: نشطة' : 'تشغيل الرؤية بالخلفية'}</span>
-                      </button>
+                      {/* Live Animated Waveform */}
+                      <div className="flex items-center gap-1 h-7" aria-hidden="true">
+                        {[10, 18, 24, 15, 22, 12, 19].map((h, idx) => (
+                          <span
+                            key={idx}
+                            className={`w-1 rounded-full transition-all ${
+                              continuousMicOn
+                                ? 'bg-gradient-to-t from-blue-600 to-emerald-400 animate-pulse'
+                                : 'bg-slate-300'
+                            }`}
+                            style={{
+                              height: continuousMicOn ? `${h}px` : '6px',
+                              animationDelay: `${idx * 90}ms`,
+                            }}
+                          />
+                        ))}
+                      </div>
                     </div>
 
-                    {/* Live Animated Waveform */}
-                    <div className="flex items-center gap-1 h-7" aria-hidden="true">
-                      {[10, 18, 24, 15, 22, 12, 19].map((h, idx) => (
-                        <span
-                          key={idx}
-                          className={`w-1 rounded-full transition-all ${
-                            continuousMicOn
-                              ? 'bg-gradient-to-t from-blue-600 to-emerald-400 animate-pulse'
-                              : 'bg-slate-300'
-                          }`}
-                          style={{
-                            height: continuousMicOn ? `${h}px` : '6px',
-                            animationDelay: `${idx * 90}ms`,
-                          }}
-                        />
+                    {/* Live Speech-to-Text Translation / Verification Box */}
+                    <div className="rounded-xl border border-slate-200/90 bg-white p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-blue-700">
+                          ترجمة صوتك المباشرة (مع عزل صدى الوكيل):
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {speakingReply
+                            ? 'ECHO-GUARD'
+                            : continuousMicOn
+                              ? 'LIVE STT'
+                              : 'PAUSED'}
+                        </span>
+                      </div>
+
+                      <p className="min-h-[26px] text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed break-words">
+                        {liveInterimTranscript ? (
+                          <span className="text-blue-700">{liveInterimTranscript}...</span>
+                        ) : lastConfirmedTranscript ? (
+                          <span className="text-emerald-800">
+                            آخر ما تم نقله: "{lastConfirmedTranscript}"
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-normal">
+                            تكلّم الآن (مثلاً: "افتح القواعد" أو "افتح حارس الهاتف" أو "افتح موقع يوتيوب")...
+                          </span>
+                        )}
+                      </p>
+                    </div>
+
+                    {/* Quick Voice Command Chips */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'افتح حارس الهاتف',
+                        'اختبر السكرتير بدون شبكة',
+                        'افتح القواعد',
+                        'افتح صفحة فيسبوك',
+                      ].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => void executeVoiceCommand(chip)}
+                          className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                        >
+                          "{chip}"
+                        </button>
                       ))}
                     </div>
                   </div>
 
-                  {/* Commander Biometric Identity Bar ("حماده العميد") — Icon-Only, Zero Vision Images */}
-                  <div className="rounded-xl border border-indigo-200/90 bg-white/95 p-2.5 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                  {/* Voice Conversation & Search Results Stream */}
+                  <div className="space-y-2.5">
+                    {voiceTurns.map((turn) => (
+                      <div
+                        key={turn.id}
+                        className={`flex flex-col gap-1 ${
+                          turn.sender === 'user' ? 'items-start' : 'items-end'
+                        }`}
+                      >
                         <div
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-                            referenceProfile
-                              ? 'bg-emerald-100 text-emerald-700 border border-emerald-300'
-                              : 'bg-indigo-100 text-indigo-700'
+                          className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed space-y-2 break-words ${
+                            turn.sender === 'user'
+                              ? 'bg-blue-600 text-white'
+                              : 'border border-slate-200 bg-slate-50 text-slate-900'
                           }`}
                         >
-                          {referenceProfile ? (
-                            <ShieldCheck className="h-4 w-4" />
-                          ) : (
-                            <UserCheck className="h-4 w-4" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-bold text-slate-900">
-                              حارس الهوية: حماده العميد
-                            </span>
-                            {identityChecking && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
-                            )}
-                          </div>
-                          <p className="text-[11px] text-slate-600 truncate">
-                            {latestIdentityResult
-                              ? latestIdentityResult.reasonArabic
-                              : referenceProfile
-                                ? 'يتم تصوير المتحدث عند كل أمر ومطابقته تلقائياً بصورة حماده العميد.'
-                                : 'التقط أو ارفع صورة مرجعية لـ حماده العميد للتحقق البصري أثناء الكلام.'}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleEnrollCommanderFromCamera()}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-700"
-                        >
-                          <Camera className="h-3 w-3" />
-                          <span>{referenceProfile ? 'تحديث من الكاميرا' : 'تثبيت صورة حماده العميد'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => refPhotoInputRef.current?.click()}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          <Upload className="h-3 w-3" />
-                          <span>رفع</span>
-                        </button>
-                        <input
-                          ref={refPhotoInputRef}
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => void handleUploadCommanderReference(e.target.files?.[0])}
-                        />
-                      </div>
-                    </div>
-
-                    {latestIdentityResult && (
-                      <div
-                        className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                          latestIdentityResult.detectedPersonStatus === 'verified_commander'
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                            : latestIdentityResult.detectedPersonStatus === 'unverified_mismatch' ||
-                                latestIdentityResult.detectedPersonStatus === 'spoof_suspected'
-                              ? 'bg-rose-50 text-rose-800 border border-rose-200'
-                              : 'bg-amber-50 text-amber-900 border border-amber-200'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1">
-                          {latestIdentityResult.detectedPersonStatus === 'verified_commander' ? (
-                            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                          ) : (
-                            <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
-                          )}
-                          <span>
-                            {latestIdentityResult.detectedPersonStatus === 'verified_commander'
-                              ? `تم التأكد: المتحدث هو حماده العميد (${latestIdentityResult.confidencePercent}%)`
-                              : latestIdentityResult.detectedPersonStatus === 'unverified_mismatch'
-                                ? 'تنبيه: الشخص أمام الكاميرا غير مطابق لحماده العميد'
-                                : latestIdentityResult.detectedPersonStatus === 'spoof_suspected'
-                                  ? 'تنبيه أمني: صورة/شاشة غير حقيقية'
-                                  : 'تم التصوير أثناء أخذ الأمر'}
-                          </span>
-                        </span>
-                        <span className="font-mono tabular-nums text-[10px]">
-                          {latestIdentityResult.checkedAt}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Silent Background Computer Vision Error Alert Only (Zero Visible Video Preview) */}
-                  {cameraError && (
-                    <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-800">
-                      {cameraError}
-                    </div>
-                  )}
-
-                  {/* Live Speech-to-Text Translation / Verification Box */}
-                  <div className="rounded-xl border border-slate-200/90 bg-white p-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-blue-700">
-                        ترجمة صوتك المباشرة (مع عزل صدى الوكيل):
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-500">
-                        {speakingReply
-                          ? 'ECHO-GUARD'
-                          : continuousMicOn
-                            ? 'LIVE STT'
-                            : 'PAUSED'}
-                      </span>
-                    </div>
-
-                    <p className="min-h-[26px] text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed break-words">
-                      {liveInterimTranscript ? (
-                        <span className="text-blue-700">{liveInterimTranscript}...</span>
-                      ) : lastConfirmedTranscript ? (
-                        <span className="text-emerald-800">
-                          آخر ما تم نقله: "{lastConfirmedTranscript}"
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 font-normal">
-                          تكلّم الآن (مثلاً: "افتح القواعد" أو "شايف إيه في الكاميرا" أو "افتح موقع يوتيوب")...
-                        </span>
-                      )}
-                    </p>
-                  </div>
-
-                  {/* Quick Voice Command Chips */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {[
-                      'افتح حارس الهاتف',
-                      'اختبر السكرتير بدون شبكة',
-                      'افتح القواعد',
-                      'افتح صفحة فيسبوك',
-                    ].map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        onClick={() => void executeVoiceCommand(chip)}
-                        className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
-                      >
-                        "{chip}"
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Voice Conversation & Search Results Stream */}
-                <div className="space-y-2.5">
-                  {voiceTurns.map((turn) => (
-                    <div
-                      key={turn.id}
-                      className={`flex flex-col gap-1 ${
-                        turn.sender === 'user' ? 'items-start' : 'items-end'
-                      }`}
-                    >
-                      <div
-                        className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed space-y-2 break-words ${
-                          turn.sender === 'user'
-                            ? 'bg-blue-600 text-white'
-                            : 'border border-slate-200 bg-slate-50 text-slate-900'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="space-y-1.5 flex-1 min-w-0">
-                            {turn.intentBadge && (
-                              <span className="inline-block rounded-md bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                                {turn.intentBadge}
-                              </span>
-                            )}
-                            {turn.identityResult && (
-                              <span className="block text-[10px] font-bold leading-snug text-white/90">
-                                {turn.identityResult.detectedPersonStatus === 'verified_commander'
-                                  ? `تحقق بالخلفية: حماده العميد (${turn.identityResult.confidencePercent}%)`
-                                  : turn.identityResult.detectedPersonStatus === 'unverified_mismatch'
-                                    ? 'تحقق بالخلفية: غير مطابق لحماده العميد'
-                                    : 'تم التحقق بالرؤية الخلفية أثناء الأمر'}
-                              </span>
-                            )}
-                            <p className="whitespace-pre-wrap break-words">{turn.text}</p>
-                          </div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1.5 flex-1 min-w-0">
+                              {turn.intentBadge && (
+                                <span className="inline-block rounded-md bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                  {turn.intentBadge}
+                                </span>
+                              )}
+                              <p className="whitespace-pre-wrap break-words">{turn.text}</p>
+                            </div>
 
                           {turn.sender === 'agent' && (
                             <button
@@ -1765,38 +1427,8 @@ export function AgentCompanionOverlay({
                   <div ref={voiceTurnsEndRef} />
                 </div>
                 </div>
-
-                {/* Pinned Bottom Composer Inside Full-Screen Assistant */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const text = voiceInputDraft.trim();
-                    if (!text) return;
-                    setVoiceInputDraft('');
-                    void executeVoiceCommand(text);
-                  }}
-                  className="shrink-0 flex items-center gap-2 border-t border-slate-200/90 bg-white px-3.5 sm:px-5 py-3 w-full max-w-full min-w-0"
-                >
-                  <input
-                    type="text"
-                    value={voiceInputDraft}
-                    onChange={(e) => setVoiceInputDraft(e.target.value)}
-                    placeholder="أو اكتب / صحّح أي أمر لإرساله فوراً..."
-                    className="h-11 min-w-0 w-full flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={processingCommand || !voiceInputDraft.trim()}
-                    aria-label="إرسال الأمر الصوتي"
-                    className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-blue-600 to-emerald-500 px-4 text-xs sm:text-sm font-bold text-white hover:opacity-95 disabled:opacity-50"
-                  >
-                    <Send className="h-4 w-4" />
-                    <span>إرسال</span>
-                  </button>
-                </form>
-              </div>
-            ) : (
-              <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
+              ) : (
+              <div className="p-4 sm:p-5 space-y-4">
                 {/* Button Function Explanation */}
                 <div className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/80 to-white p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1950,6 +1582,39 @@ export function AgentCompanionOverlay({
                   )}
                 </div>
               </div>
+            )}
+              </div>
+            </div>
+
+            {/* Pinned Bottom Composer Inside Assistant Chat Tab */}
+            {drawerTab === 'voice' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const text = voiceInputDraft.trim();
+                  if (!text) return;
+                  setVoiceInputDraft('');
+                  void executeVoiceCommand(text);
+                }}
+                className="shrink-0 flex items-center gap-2 border-t border-slate-200/90 bg-white px-3.5 sm:px-5 py-3 w-full max-w-full min-w-0"
+              >
+                <input
+                  type="text"
+                  value={voiceInputDraft}
+                  onChange={(e) => setVoiceInputDraft(e.target.value)}
+                  placeholder="أو اكتب / صحّح أي أمر لإرساله فوراً..."
+                  className="h-11 min-w-0 w-full flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={processingCommand || !voiceInputDraft.trim()}
+                  aria-label="إرسال الأمر الصوتي"
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-blue-600 to-emerald-500 px-4 text-xs sm:text-sm font-bold text-white hover:opacity-95 disabled:opacity-50"
+                >
+                  <Send className="h-4 w-4" />
+                  <span>إرسال</span>
+                </button>
+              </form>
             )}
           </div>
         </div>

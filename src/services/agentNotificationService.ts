@@ -5,10 +5,19 @@ import type {
 } from '../types/workspace';
 import { playAgentDistinctiveSound } from './agentAlertAudio';
 import { isNativePlatform } from './apiBaseUrl';
+import {
+  isValidAssistantVideoUrl,
+  loadAssistantAvatarVideoConfig,
+} from './assistantAvatarVideos';
+import {
+  isAgentVoiceActive,
+  subscribeAgentSpeakingChange,
+} from './geminiLiveAudioService';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 let activeWakeLock: { release: () => Promise<void> } | null = null;
 let activePipWindow: Window | null = null;
+let activePipSpeakUnsub: (() => void) | null = null;
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -208,12 +217,102 @@ export const agentNotificationService = {
           ? activePipWindow
           : await pipApi.requestWindow({ width: 390, height: 390 });
       activePipWindow = pipWin;
+      activePipSpeakUnsub?.();
+      activePipSpeakUnsub = null;
       pipWin.document.body.innerHTML = '';
       pipWin.document.documentElement.dir = 'rtl';
       pipWin.document.documentElement.lang = 'ar';
       pipWin.document.documentElement.style.cssText = 'height:100%;width:100%;margin:0;padding:0;';
       pipWin.document.body.style.cssText =
-        'margin:0;padding:14px;width:100%;min-height:100vh;display:flex;flex-direction:column;font-family:"IBM Plex Sans Arabic",system-ui,-apple-system,sans-serif;background:linear-gradient(145deg,#f8faff,#ffffff,#ecfdf5);color:#0f172a;box-sizing:border-box;overflow-y:auto;';
+        'margin:0;padding:0;width:100%;min-height:100vh;display:flex;flex-direction:column;font-family:"IBM Plex Sans Arabic",system-ui,-apple-system,sans-serif;background:#ffffff;color:#0f172a;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;';
+
+      const cfg = loadAssistantAvatarVideoConfig();
+      const spUrl = isValidAssistantVideoUrl(cfg.speakingVideos[cfg.selectedSpeakingIndex]?.url || '')
+        ? (cfg.speakingVideos[cfg.selectedSpeakingIndex]?.url || '').trim()
+        : '';
+      const siUrl = isValidAssistantVideoUrl(cfg.silentVideos[cfg.selectedSilentIndex]?.url || '')
+        ? (cfg.silentVideos[cfg.selectedSilentIndex]?.url || '').trim()
+        : '';
+
+      const videoStage = pipWin.document.createElement('div');
+      videoStage.style.cssText =
+        'position:sticky;top:0;z-index:0;width:100%;aspect-ratio:1/1;background:#020617;overflow:hidden;flex-shrink:0;';
+
+      const mkPipVideo = (url: string) => {
+        const v = pipWin.document.createElement('video');
+        v.src = url;
+        v.autoplay = true;
+        v.loop = true;
+        v.muted = true;
+        v.defaultMuted = true;
+        v.playsInline = true;
+        v.preload = 'auto';
+        v.style.cssText =
+          'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity 150ms ease;';
+        v.onloadeddata = () => {
+          v.muted = true;
+          void v.play().catch(() => undefined);
+        };
+        return v;
+      };
+
+      const spVid = spUrl ? mkPipVideo(spUrl) : null;
+      const siVid = siUrl ? mkPipVideo(siUrl) : null;
+      if (spVid) videoStage.appendChild(spVid);
+      if (siVid) videoStage.appendChild(siVid);
+
+      const fallbackBox = pipWin.document.createElement('div');
+      fallbackBox.style.cssText =
+        'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;color:#ffffff;';
+      const fallbackBadge = pipWin.document.createElement('div');
+      fallbackBadge.style.cssText =
+        'font-size:13px;font-weight:800;';
+      const fallbackSub = pipWin.document.createElement('div');
+      fallbackSub.style.cssText = 'font-size:11px;color:#cbd5e1;';
+      fallbackSub.textContent = 'أرسل رابط فيديو الكلام وفيديو السكوت لدمجهما في التطبيق.';
+      fallbackBox.append(fallbackBadge, fallbackSub);
+      videoStage.appendChild(fallbackBox);
+
+      const applyPipSpeakingUi = (speaking: boolean) => {
+        if (spVid) {
+          spVid.style.opacity = speaking ? '1' : '0';
+          spVid.style.zIndex = speaking ? '2' : '1';
+          if (spVid.paused) void spVid.play().catch(() => undefined);
+        }
+        if (siVid) {
+          siVid.style.opacity = !speaking ? '1' : '0';
+          siVid.style.zIndex = !speaking ? '2' : '1';
+          if (siVid.paused) void siVid.play().catch(() => undefined);
+        }
+        const needsFallback = speaking ? !spVid : !siVid;
+        fallbackBox.style.display = needsFallback ? 'flex' : 'none';
+        fallbackBox.style.background = speaking
+          ? 'linear-gradient(180deg,#0f172a,#172554,#020617)'
+          : 'linear-gradient(180deg,#020617,#0f172a,#020617)';
+        fallbackBadge.textContent = speaking
+          ? 'المساعد يتحدث الآن'
+          : 'المساعد في وضع السكوت والاستماع';
+      };
+
+      applyPipSpeakingUi(isAgentVoiceActive());
+      const unsubPipSpeak = subscribeAgentSpeakingChange((speaking) => {
+        applyPipSpeakingUi(speaking);
+      });
+      activePipSpeakUnsub = unsubPipSpeak;
+      pipWin.addEventListener(
+        'pagehide',
+        () => {
+          unsubPipSpeak();
+          if (activePipSpeakUnsub === unsubPipSpeak) {
+            activePipSpeakUnsub = null;
+          }
+        },
+        { once: true }
+      );
+
+      const sheetWrap = pipWin.document.createElement('div');
+      sheetWrap.style.cssText =
+        'position:relative;z-index:10;margin-top:-12px;border-radius:16px 16px 0 0;background:linear-gradient(145deg,#f8faff,#ffffff,#ecfdf5);padding:14px;box-shadow:0 -10px 24px rgba(15,23,42,0.18);border-top:1px solid #e2e8f0;flex:1;';
 
       const headerRow = pipWin.document.createElement('div');
       headerRow.style.cssText =
@@ -332,7 +431,7 @@ export const agentNotificationService = {
         handlers?.onFocusMainApp?.();
       };
 
-      pipWin.document.body.append(
+      sheetWrap.append(
         headerRow,
         title,
         body,
@@ -341,6 +440,7 @@ export const agentNotificationService = {
         actionRow,
         focusBtn
       );
+      pipWin.document.body.append(videoStage, sheetWrap);
       return true;
     } catch {
       return false;

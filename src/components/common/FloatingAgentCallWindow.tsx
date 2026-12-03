@@ -32,6 +32,10 @@ import {
   isLikelySelfEchoTranscript,
   speakEgyptianVoice,
 } from '../../services/geminiLiveAudioService';
+import {
+  AssistantAvatarVideoStage,
+  useAgentSpeakingActive,
+} from './AssistantAvatarVideoStage';
 
 interface FloatingTurn {
   id: string;
@@ -95,11 +99,13 @@ export function FloatingAgentCallWindow({
   const [sendingTalk, setSendingTalk] = useState(false);
   const [listeningMic, setListeningMic] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const liveSpeaking = useAgentSpeakingActive(speakingAlert);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const lastAlertIdRef = useRef<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const sheenRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rafTiltRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -108,6 +114,9 @@ export function FloatingAgentCallWindow({
       setTalkTurns([]);
       setReplyNote('');
       setCollapsed(false);
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
     }
     if (!alert) {
       recognitionRef.current?.stop();
@@ -139,7 +148,7 @@ export function FloatingAgentCallWindow({
   const isCheckpoint =
     alert.kind === 'rule_checkpoint' || alert.kind === 'agent_needs_user';
   const supportsPiP = agentNotificationService.supportsDocumentPiP();
-  const isVoiceLive = speakingAlert || listeningMic;
+  const isVoiceLive = liveSpeaking || listeningMic;
 
   const sheenColor = isCheckpoint
     ? 'rgba(251, 191, 36, 0.16)'
@@ -335,6 +344,126 @@ export function FloatingAgentCallWindow({
     }
   };
 
+  const headerRow = (
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        {/* High-Depth 3D Agent Orb */}
+        <div
+          className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-white transition-transform duration-300 ${
+            isVoiceLive ? 'scale-105' : ''
+          } ${
+            isCheckpoint
+              ? 'bg-gradient-to-br from-rose-500 via-amber-500 to-amber-600 shadow-[0_10px_20px_-6px_rgba(245,158,11,0.65),inset_0_2px_4px_rgba(255,255,255,0.65),inset_0_-3px_6px_rgba(124,45,18,0.4)]'
+              : 'bg-gradient-to-br from-emerald-500 via-teal-500 to-blue-600 shadow-[0_10px_20px_-6px_rgba(16,185,129,0.6),inset_0_2px_4px_rgba(255,255,255,0.65),inset_0_-3px_6px_rgba(15,23,42,0.35)]'
+          }`}
+        >
+          {/* Specular Glass Arc Inside 3D Orb */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-1.5 top-1 h-3 rounded-full bg-gradient-to-b from-white/55 to-transparent"
+          />
+          {isVoiceLive ? (
+            <div className="flex items-center gap-0.5 h-5" aria-hidden="true">
+              <span
+                style={{ animationDelay: '0ms' }}
+                className="w-1 h-3.5 rounded-full bg-white animate-voice-bar"
+              />
+              <span
+                style={{ animationDelay: '150ms' }}
+                className="w-1 h-5 rounded-full bg-white animate-voice-bar"
+              />
+              <span
+                style={{ animationDelay: '300ms' }}
+                className="w-1 h-4 rounded-full bg-white animate-voice-bar"
+              />
+              <span
+                style={{ animationDelay: '120ms' }}
+                className="w-1 h-3 rounded-full bg-white animate-voice-bar"
+              />
+            </div>
+          ) : isCheckpoint ? (
+            <ShieldAlert className="relative h-5 w-5 drop-shadow-sm" aria-hidden="true" />
+          ) : (
+            <Bot className="relative h-5 w-5 drop-shadow-sm" aria-hidden="true" />
+          )}
+        </div>
+
+        {/* Status Line & Tabular Timestamp: Clean Horizontal Side-by-Side Alignment */}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-normal">
+            <span
+              className={`text-xs font-extrabold whitespace-nowrap ${
+                isCheckpoint ? 'text-rose-700' : 'text-emerald-700'
+              }`}
+            >
+              {isCheckpoint
+                ? 'الوكيل توقف ويطلب قرارك'
+                : 'الوكيل أنهى الطلب وأرسله'}
+            </span>
+            <span aria-hidden="true" className="text-slate-300 font-bold">
+              ·
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+              {alert.timestamp}
+            </span>
+          </div>
+
+          {collapsed && (
+            <p className="mt-0.5 text-xs font-bold text-slate-900 truncate">
+              {alert.title}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Compact Top-Corner Window Controls (Never Crowds the Title!) */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {onToggleAlwaysFloating && (
+          <button
+            type="button"
+            onClick={onToggleAlwaysFloating}
+            aria-label="تثبيت النافذة العائمة دائماً"
+            title={
+              alwaysFloatingActive
+                ? 'النافذة العائمة مفعّلة دائماً وعند كل طلب'
+                : 'تفعيل ظهور النافذة العائمة دائماً'
+            }
+            className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-all active:translate-y-[1px] ${
+              alwaysFloatingActive
+                ? 'border-indigo-500 bg-indigo-600 text-white shadow-[0_3px_0_#3730a3]'
+                : 'border-slate-200 bg-white text-slate-600 shadow-[0_2px_0_#e2e8f0] hover:bg-slate-50'
+            }`}
+          >
+            <Pin className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setCollapsed((prev) => !prev)}
+          aria-label={collapsed ? 'توسيع نافذة الوكيل' : 'تصغير نافذة الوكيل'}
+          title={collapsed ? 'توسيع التفاصيل' : 'تصغير النافذة'}
+          className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-[0_2px_0_#e2e8f0] transition-all hover:bg-slate-50 active:translate-y-[1px]"
+        >
+          {collapsed ? (
+            <ChevronDown className="h-4 w-4" />
+          ) : (
+            <ChevronUp className="h-4 w-4" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="إغلاق النافذة العائمة"
+          className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 shadow-[0_2px_0_#e2e8f0] transition-all hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 active:translate-y-[1px]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
+
   const windowNode = (
     <aside
       dir="rtl"
@@ -369,7 +498,7 @@ export function FloatingAgentCallWindow({
         {/* Primary Opaque Multi-Layer 3D Ceramic-Glass Shell */}
         <div
           style={{ transform: 'translateZ(2px)' }}
-          className={`relative overflow-hidden rounded-[24px] border bg-white shadow-[0_24px_48px_-14px_rgba(15,23,42,0.28),inset_0_1.5px_0_rgba(255,255,255,0.98),inset_0_-2px_6px_rgba(15,23,42,0.06)] ${
+          className={`relative flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-[24px] border bg-white shadow-[0_24px_48px_-14px_rgba(15,23,42,0.28),inset_0_1.5px_0_rgba(255,255,255,0.98),inset_0_-2px_6px_rgba(15,23,42,0.06)] ${
             isCheckpoint
               ? 'border-amber-300/90 bg-gradient-to-br from-[#ffffff] via-[#fffdf7] to-[#fef3c7]/55'
               : 'border-emerald-300/85 bg-gradient-to-br from-[#ffffff] via-[#f8fbff] to-[#ecfdf5]/75'
@@ -382,142 +511,37 @@ export function FloatingAgentCallWindow({
             style={{
               background: `radial-gradient(320px circle at 50% 20%, ${sheenColor}, transparent 68%)`,
             }}
-            className="pointer-events-none absolute inset-0 transition-opacity duration-300"
+            className="pointer-events-none absolute inset-0 z-20 transition-opacity duration-300"
           />
 
           {/* Top 3D Rim Light Accent */}
           <div
             aria-hidden="true"
-            className={`h-1.5 w-full ${
+            className={`h-1.5 w-full shrink-0 ${
               isCheckpoint
                 ? 'bg-gradient-to-l from-rose-500 via-amber-400 to-yellow-300'
                 : 'bg-gradient-to-l from-emerald-500 via-teal-400 to-blue-500'
             }`}
           />
 
-          <div className="relative p-4 sm:p-[18px] space-y-3.5">
-            {/* Row 1: Spacious Header (3D Orb + Side-by-Side Status & Time + Compact Window Chrome) */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                {/* High-Depth 3D Agent Orb */}
-                <div
-                  className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-white transition-transform duration-300 ${
-                    isVoiceLive ? 'scale-105' : ''
-                  } ${
-                    isCheckpoint
-                      ? 'bg-gradient-to-br from-rose-500 via-amber-500 to-amber-600 shadow-[0_10px_20px_-6px_rgba(245,158,11,0.65),inset_0_2px_4px_rgba(255,255,255,0.65),inset_0_-3px_6px_rgba(124,45,18,0.4)]'
-                      : 'bg-gradient-to-br from-emerald-500 via-teal-500 to-blue-600 shadow-[0_10px_20px_-6px_rgba(16,185,129,0.6),inset_0_2px_4px_rgba(255,255,255,0.65),inset_0_-3px_6px_rgba(15,23,42,0.35)]'
-                  }`}
-                >
-                  {/* Specular Glass Arc Inside 3D Orb */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-1.5 top-1 h-3 rounded-full bg-gradient-to-b from-white/55 to-transparent"
-                  />
-                  {isVoiceLive ? (
-                    <div className="flex items-center gap-0.5 h-5" aria-hidden="true">
-                      <span
-                        style={{ animationDelay: '0ms' }}
-                        className="w-1 h-3.5 rounded-full bg-white animate-voice-bar"
-                      />
-                      <span
-                        style={{ animationDelay: '150ms' }}
-                        className="w-1 h-5 rounded-full bg-white animate-voice-bar"
-                      />
-                      <span
-                        style={{ animationDelay: '300ms' }}
-                        className="w-1 h-4 rounded-full bg-white animate-voice-bar"
-                      />
-                      <span
-                        style={{ animationDelay: '120ms' }}
-                        className="w-1 h-3 rounded-full bg-white animate-voice-bar"
-                      />
-                    </div>
-                  ) : isCheckpoint ? (
-                    <ShieldAlert className="relative h-5 w-5 drop-shadow-sm" aria-hidden="true" />
-                  ) : (
-                    <Bot className="relative h-5 w-5 drop-shadow-sm" aria-hidden="true" />
-                  )}
-                </div>
-
-                {/* Status Line & Tabular Timestamp: Clean Horizontal Side-by-Side Alignment */}
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-normal">
-                    <span
-                      className={`text-xs font-extrabold whitespace-nowrap ${
-                        isCheckpoint ? 'text-rose-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {isCheckpoint
-                        ? 'الوكيل توقف ويطلب قرارك'
-                        : 'الوكيل أنهى الطلب وأرسله'}
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300 font-bold">
-                      ·
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
-                      {alert.timestamp}
-                    </span>
-                  </div>
-
-                  {collapsed && (
-                    <p className="mt-0.5 text-xs font-bold text-slate-900 truncate">
-                      {alert.title}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Compact Top-Corner Window Controls (Never Crowds the Title!) */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                {onToggleAlwaysFloating && (
-                  <button
-                    type="button"
-                    onClick={onToggleAlwaysFloating}
-                    aria-label="تثبيت النافذة العائمة دائماً"
-                    title={
-                      alwaysFloatingActive
-                        ? 'النافذة العائمة مفعّلة دائماً وعند كل طلب'
-                        : 'تفعيل ظهور النافذة العائمة دائماً'
-                    }
-                    className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-all active:translate-y-[1px] ${
-                      alwaysFloatingActive
-                        ? 'border-indigo-500 bg-indigo-600 text-white shadow-[0_3px_0_#3730a3]'
-                        : 'border-slate-200 bg-white text-slate-600 shadow-[0_2px_0_#e2e8f0] hover:bg-slate-50'
-                    }`}
-                  >
-                    <Pin className="h-3.5 w-3.5" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setCollapsed((prev) => !prev)}
-                  aria-label={collapsed ? 'توسيع نافذة الوكيل' : 'تصغير نافذة الوكيل'}
-                  title={collapsed ? 'توسيع التفاصيل' : 'تصغير النافذة'}
-                  className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-[0_2px_0_#e2e8f0] transition-all hover:bg-slate-50 active:translate-y-[1px]"
-                >
-                  {collapsed ? (
-                    <ChevronDown className="h-4 w-4" />
-                  ) : (
-                    <ChevronUp className="h-4 w-4" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onDismiss}
-                  aria-label="إغلاق النافذة العائمة"
-                  className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 shadow-[0_2px_0_#e2e8f0] transition-all hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 active:translate-y-[1px]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {!collapsed && (
+          <div
+            ref={scrollContainerRef}
+            className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+          >
+            {collapsed ? (
+              <div className="relative p-3.5 sm:px-4">{headerRow}</div>
+            ) : (
               <>
-                {/* Row 2: Full-Width Clean Title & Recessed 3D Egyptian Message Stage */}
+                <AssistantAvatarVideoStage
+                  isSpeaking={speakingAlert}
+                  active={!collapsed && Boolean(alert)}
+                  compactFallback
+                />
+
+                <div className="relative z-10 -mt-3 rounded-t-[20px] border-t border-slate-200/80 bg-white p-4 sm:p-[18px] space-y-3.5 shadow-[0_-10px_24px_rgba(15,23,42,0.16)]">
+                  {headerRow}
+
+                  {/* Row 2: Full-Width Clean Title & Recessed 3D Egyptian Message Stage */}
                 <div className="space-y-2.5">
                   <h3 className="font-display text-[15px] sm:text-base font-extrabold text-slate-900 leading-[1.65] tracking-normal break-words">
                     {alert.title}
@@ -807,6 +831,7 @@ export function FloatingAgentCallWindow({
                       )}
                   </div>
                 )}
+                </div>
               </>
             )}
           </div>
